@@ -16,6 +16,7 @@ dependencies:
   flutter_local_notifications: ^23.0.3
   path: ^1.9.1
   sqlite3: ^3.9.1
+  super_sliver_list: ^0.4.1
 
 dev_dependencies:
   flutter_test:

@@ -49,11 +49,20 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Composer | `+` | attach a file |
 
 Keyboard: `Enter` send · `Shift+Enter` newline · `Esc` cancel reply · `Alt+↑/↓` previous/next chat ·
-`Ctrl+Shift+P` pin/unpin · `Ctrl+Shift+U` toggle unread.
+`Ctrl+Shift+P` pin/unpin · `Ctrl+Shift+U` toggle unread · `Ctrl+F` search · `Esc` (in search) clear.
 
 Swipe actions are configurable in **Settings** (gear icon): Read/Unread, Pin, Hide Alerts, Archive,
 Delete, or None. Settings also has theme (system/light/dark), font, text size, notifications,
 Enter-to-send, and typing-indicator options.
+
+**Search** (Phase 3): Google Messages has no server-side search, so kMessage downloads your
+history from the phone in the background and indexes it locally (SQLite FTS5, prefix and
+accent-insensitive). The search box matches chat names/participants and message text, newest
+first; clicking a message opens the chat scrolled to it. Download progress and an on/off switch
+are in **Settings → Search**. Each run lists every inbox and archive chat, catches up chats that
+got new messages since the last run, fetches the newest pages of every chat, then the rest of
+each history. It resumes where it stopped and pauses while the phone is offline. Throughput
+(counts and timings only) is logged to `<data dir>/backfill.log`.
 
 **Archived chats**: the archive-box button next to the gear opens the Archived view, which pages
 through the phone's whole archive folder (cached locally, so it opens instantly next time).

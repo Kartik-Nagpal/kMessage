@@ -39,8 +39,38 @@ class LocalDb {
         PRAGMA user_version = 1;
       ''');
     }
+    if (version < 2) {
+      // Phase 3: full-text search over message text, plus per-chat history
+      // backfill progress. The FTS rowid is the messages rowid.
+      db.execute('''
+        BEGIN;
+        CREATE VIRTUAL TABLE messages_fts USING fts5(
+          text, tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3'
+        );
+        INSERT INTO messages_fts(rowid, text)
+          SELECT rowid, json_extract(json, '\$.text') FROM messages
+          WHERE coalesce(json_extract(json, '\$.text'), '') != ''
+            AND coalesce(json_extract(json, '\$.status'), '') NOT IN ('tombstone', 'deleted');
+        CREATE TABLE backfill (
+          conv_id     TEXT PRIMARY KEY,
+          tail_cursor TEXT,               -- JSON cursor to continue older; NULL once done
+          done        INTEGER NOT NULL DEFAULT 0,
+          head_ts     INTEGER NOT NULL DEFAULT 0, -- newest message ts (µs) fetched from the head
+          fetched     INTEGER NOT NULL DEFAULT 0,
+          total       INTEGER             -- phone-reported message count, if known
+        );
+        PRAGMA user_version = 2;
+        COMMIT;
+      ''');
+    }
     return LocalDb._(db);
   }
+
+  /// Bumped on every message write, so callers can cache query results.
+  int messageWrites = 0;
+
+  /// Whether a message's text belongs in the search index.
+  static bool _indexable(Message m) => m.text.isNotEmpty && !m.isTombstone && !m.isDeleted;
 
   void upsertConversations(Iterable<Conversation> convs) {
     final stmt = _db.prepare(
@@ -66,23 +96,90 @@ class LocalDb {
       ];
 
   void upsertMessages(Iterable<Message> msgs) {
+    // ON CONFLICT DO UPDATE keeps the rowid, which keys the FTS row. Messages
+    // are re-upserted on status/reaction changes, so the FTS row is replaced.
     final stmt = _db.prepare(
         'INSERT INTO messages(id, conv_id, ts, tmp_id, json) VALUES (?, ?, ?, ?, ?) '
-        'ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, tmp_id = excluded.tmp_id, json = excluded.json');
+        'ON CONFLICT(id) DO UPDATE SET ts = excluded.ts, tmp_id = excluded.tmp_id, json = excluded.json '
+        'RETURNING rowid');
+    final ftsDel = _db.prepare('DELETE FROM messages_fts WHERE rowid = ?');
+    final ftsIns = _db.prepare('INSERT INTO messages_fts(rowid, text) VALUES (?, ?)');
     _db.execute('BEGIN');
     try {
       for (final m in msgs) {
         if (m.isPending) continue; // optimistic bubbles are memory-only
-        stmt.execute([m.id, m.conversationId, m.timestamp.microsecondsSinceEpoch, m.tmpId, jsonEncode(m.json)]);
+        final rowid = stmt.select(
+            [m.id, m.conversationId, m.timestamp.microsecondsSinceEpoch, m.tmpId, jsonEncode(m.json)]).first.columnAt(0);
+        ftsDel.execute([rowid]);
+        if (_indexable(m)) ftsIns.execute([rowid, m.text]);
       }
       _db.execute('COMMIT');
+      messageWrites++;
     } catch (_) {
       _db.execute('ROLLBACK');
       rethrow;
     } finally {
       stmt.close();
+      ftsDel.close();
+      ftsIns.close();
     }
   }
+
+  /// Every cached message in a chat at or newer than [ts] (µs), newest first.
+  List<Message> messagesSince(String convId, int ts) => _msgs(
+      'SELECT json FROM messages WHERE conv_id = ? AND ts >= ? ORDER BY ts DESC', [convId, ts]);
+
+  /// Up to [limit] cached messages older than [ts] (µs), newest first.
+  List<Message> messagesBefore(String convId, int ts, {int limit = 50}) => _msgs(
+      'SELECT json FROM messages WHERE conv_id = ? AND ts < ? ORDER BY ts DESC LIMIT ?', [convId, ts, limit]);
+
+  List<Message> _msgs(String sql, List<Object?> args) => [
+        for (final row in _db.select(sql, args)) Message(jsonDecode(row['json'] as String) as Map<String, dynamic>)
+      ];
+
+  int messageCount() => _db.select('SELECT count(*) FROM messages').first.columnAt(0) as int;
+
+  /// Turns free text into a safe FTS5 query: each word becomes a quoted
+  /// prefix term (so `"`, `-`, `:` and `'` can't break the syntax). Returns
+  /// null when there is nothing searchable.
+  static String? ftsQuery(String input) {
+    final word = RegExp(r'[\p{L}\p{N}]', unicode: true);
+    final terms = [
+      for (final t in input.split(RegExp(r'\s+')))
+        if (word.hasMatch(t)) '"${t.replaceAll('"', '""')}"*'
+    ];
+    return terms.isEmpty ? null : terms.join(' ');
+  }
+
+  /// Full-text search, newest first. [snippet] marks hits with \u0001…\u0002.
+  List<SearchHit> searchMessages(String input, {int limit = 200}) {
+    final q = ftsQuery(input);
+    if (q == null) return const [];
+    final rows = _db.select(
+        "SELECT m.json, snippet(messages_fts, 0, '\u0001', '\u0002', '…', 12) AS snip "
+        'FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid '
+        'WHERE messages_fts MATCH ? ORDER BY m.ts DESC LIMIT ?',
+        [q, limit]);
+    return [
+      for (final r in rows)
+        SearchHit(Message(jsonDecode(r['json'] as String) as Map<String, dynamic>), r['snip'] as String)
+    ];
+  }
+
+  // ------------------------------------------------------------- backfill
+
+  BackfillRow? backfillRow(String convId) {
+    final rows = _db.select('SELECT * FROM backfill WHERE conv_id = ?', [convId]);
+    return rows.isEmpty ? null : BackfillRow._(rows.first);
+  }
+
+  List<BackfillRow> backfillRows() => [for (final r in _db.select('SELECT * FROM backfill')) BackfillRow._(r)];
+
+  void saveBackfill(BackfillRow b) => _db.execute(
+      'INSERT INTO backfill(conv_id, tail_cursor, done, head_ts, fetched, total) VALUES (?, ?, ?, ?, ?, ?) '
+      'ON CONFLICT(conv_id) DO UPDATE SET tail_cursor = excluded.tail_cursor, done = excluded.done, '
+      'head_ts = excluded.head_ts, fetched = excluded.fetched, total = excluded.total',
+      [b.convId, b.tailCursor == null ? null : jsonEncode(b.tailCursor), b.done ? 1 : 0, b.headTs, b.fetched, b.total]);
 
   /// Newest-first page of cached messages.
   List<Message> messages(String convId, {int limit = 200}) => [
@@ -101,4 +198,31 @@ class LocalDb {
           [key, value]);
 
   void close() => _db.close();
+}
+
+class SearchHit {
+  SearchHit(this.message, this.snippet);
+  final Message message;
+  final String snippet;
+}
+
+/// Backfill progress for one conversation.
+class BackfillRow {
+  BackfillRow({required this.convId, this.tailCursor, this.done = false, this.headTs = 0, this.fetched = 0, this.total});
+  BackfillRow._(Row r)
+      : convId = r['conv_id'] as String,
+        tailCursor = r['tail_cursor'] == null
+            ? null
+            : jsonDecode(r['tail_cursor'] as String) as Map<String, dynamic>,
+        done = (r['done'] as int) != 0,
+        headTs = r['head_ts'] as int,
+        fetched = r['fetched'] as int,
+        total = r['total'] as int?;
+
+  final String convId;
+  Map<String, dynamic>? tailCursor;
+  bool done;
+  int headTs;
+  int fetched;
+  int? total;
 }

@@ -153,6 +153,35 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
                 CupertinoListSection.insetGrouped(
+                  header: const Text('SEARCH'),
+                  footer: const Text('Google Messages has no server-side search, so kMessage downloads your '
+                      'history from your phone in the background and searches it locally. '
+                      'It pauses while your phone is offline and resumes where it left off.'),
+                  children: [
+                    CupertinoListTile(
+                      title: const Text('Download message history'),
+                      trailing: sw(st.backfill, (v) => set(st.copyWith(backfill: v))),
+                    ),
+                    ListenableBuilder(
+                      listenable: s.backfill,
+                      builder: (context, _) {
+                        final b = s.backfill;
+                        final status = b.running
+                            ? '${b.phase[0].toUpperCase()}${b.phase.substring(1)} · ${b.chatsDone}/${b.chatsTotal} chats'
+                            : b.lastCompleted != null
+                                ? 'Up to date'
+                                : (st.backfill ? 'Waiting for connection' : 'Off');
+                        return CupertinoListTile(
+                          key: const ValueKey('backfill-status'),
+                          title: Text('${_count(b.messagesStored > 0 ? b.messagesStored : s.db.messageCount())} messages on this computer'),
+                          subtitle: Text(status),
+                          trailing: b.running ? const CupertinoActivityIndicator() : null,
+                        );
+                      },
+                    ),
+                  ],
+                ),
+                CupertinoListSection.insetGrouped(
                   header: const Text('ACCOUNT'),
                   children: [
                     CupertinoListTile(
@@ -173,6 +202,16 @@ class _SettingsPageState extends State<SettingsPage> {
       ),
     );
   }
+}
+
+String _count(int n) {
+  final s = n.toString();
+  final b = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 == 0) b.write(',');
+    b.write(s[i]);
+  }
+  return b.toString();
 }
 
 /// A list row that opens a dropdown menu of options at the row.

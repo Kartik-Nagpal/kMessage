@@ -1,4 +1,5 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/services.dart';
 
 import '../data/models.dart';
 import '../state/app_state.dart';
@@ -10,14 +11,37 @@ import 'swipe_actions.dart';
 import 'theme.dart';
 
 /// Sidebar: iMessage pinned-bubble grid above the swipeable conversation list.
-class ChatList extends StatelessWidget {
+class ChatList extends StatefulWidget {
   const ChatList({super.key, required this.onOpen});
   final ValueChanged<String> onOpen;
 
+  /// Focused by Ctrl+F.
+  static final searchFocus = FocusNode(debugLabel: 'search');
+
+  @override
+  State<ChatList> createState() => _ChatListState();
+}
+
+class _ChatListState extends State<ChatList> {
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  void _clearSearch() {
+    _search.clear();
+    setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
+    final onOpen = widget.onOpen;
     final s = AppScope.of(context);
     final archive = s.showArchived;
+    final query = archive ? '' : _search.text.trim();
     final convs = archive ? s.archivedConversations : s.conversations;
     final pins = archive ? const <Conversation>[] : s.pinnedConversations;
     final titleStyle = KText.title(context).copyWith(fontSize: 26, fontWeight: FontWeight.w700);
@@ -53,12 +77,24 @@ class ChatList extends StatelessWidget {
           ),
         ),
         if (!archive)
-          const SliverToBoxAdapter(
+          SliverToBoxAdapter(
             child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: 12),
-              child: CupertinoSearchTextField(placeholder: 'Search'), // wired up in Phase 3
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: CallbackShortcuts(
+                bindings: {const SingleActivator(LogicalKeyboardKey.escape): _clearSearch},
+                child: CupertinoSearchTextField(
+                  controller: _search,
+                  focusNode: ChatList.searchFocus,
+                  placeholder: 'Search',
+                  onChanged: (_) => setState(() {}),
+                  onSuffixTap: _clearSearch,
+                ),
+              ),
             ),
           ),
+        if (query.isNotEmpty)
+          ...SearchResultsSlivers.build(context, s, query, onOpen)
+        else ...[
         if (pins.isNotEmpty) SliverToBoxAdapter(child: PinnedGrid(pins: pins, onOpen: onOpen)),
         const SliverToBoxAdapter(child: SizedBox(height: 6)),
         if (convs.isEmpty && pins.isEmpty)
@@ -84,8 +120,161 @@ class ChatList extends StatelessWidget {
               ),
             ),
           ),
+        ],
       ],
     );
+  }
+}
+
+/// Search results: matching chats, then message hits (newest first) from
+/// the local index, then backfill progress while history is still loading.
+class SearchResultsSlivers {
+  static List<Widget> build(BuildContext context, AppState s, String query, ValueChanged<String> onOpen) {
+    final r = s.search(query);
+    final secondary = KText.secondary(context);
+    Widget header(String t) => SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+            child: Text(t, style: KText.secondary(context, size: 12).copyWith(fontWeight: FontWeight.w600)),
+          ),
+        );
+    final b = s.backfill;
+    return [
+      if (r.conversations.isNotEmpty) ...[
+        header('CONVERSATIONS'),
+        SliverList.builder(
+          itemCount: r.conversations.length,
+          itemBuilder: (context, i) {
+            final c = r.conversations[i];
+            return _ResultRow(
+              key: ValueKey('c-${c.id}'),
+              conv: c,
+              title: c.name,
+              subtitle: Text(c.archived ? 'Archived' : shortTime(c.lastMessageAt), style: secondary, maxLines: 1),
+              onTap: () => onOpen(c.id),
+            );
+          },
+        ),
+      ],
+      header(r.messages.isEmpty ? 'MESSAGES' : 'MESSAGES (${r.messages.length}${r.messages.length >= 200 ? '+' : ''})'),
+      if (r.messages.isEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text('No messages found', style: secondary),
+          ),
+        )
+      else
+        SliverList.builder(
+          itemCount: r.messages.length,
+          itemBuilder: (context, i) {
+            final h = r.messages[i];
+            final c = s.conversation(h.message.conversationId);
+            return _ResultRow(
+              key: ValueKey('m-${h.message.id}'),
+              conv: c,
+              title: c?.name ?? 'Unknown chat',
+              trailing: shortTime(h.message.timestamp),
+              subtitle: _Snippet(h.snippet, fromMe: h.message.fromMe),
+              onTap: () => s.openMessage(h.message.conversationId, h.message.id, h.message.timestamp),
+            );
+          },
+        ),
+      SliverToBoxAdapter(
+        child: ListenableBuilder(
+          listenable: b,
+          builder: (context, _) => !b.running && !s.settings.backfill
+              ? Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text('Only messages already on this computer are searched. '
+                      'Turn on history download in Settings to search everything.', style: secondary),
+                )
+              : b.running
+                  ? Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Row(children: [
+                        const CupertinoActivityIndicator(radius: 7),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text('Still downloading history (${b.chatsDone} of ${b.chatsTotal} chats)…',
+                              style: secondary),
+                        ),
+                      ]),
+                    )
+                  : const SizedBox(height: 16),
+        ),
+      ),
+    ];
+  }
+}
+
+class _ResultRow extends StatelessWidget {
+  const _ResultRow(
+      {super.key, required this.conv, required this.title, required this.subtitle, required this.onTap, this.trailing});
+  final Conversation? conv;
+  final String title;
+  final Widget subtitle;
+  final String? trailing;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final selected = conv != null && s.selectedId == conv!.id;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? KColors.selectedRow.resolveFrom(context) : null,
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: DefaultTextStyle.merge(
+          style: selected ? const TextStyle(color: Color(0xFFFFFFFF)) : null,
+          child: Row(children: [
+            Avatar(name: conv?.name ?? '?', isGroup: conv?.isGroup ?? false, size: 36),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(
+                    child: Text(title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: KText.title(context).copyWith(color: selected ? const Color(0xFFFFFFFF) : null)),
+                  ),
+                  if (trailing != null) Text(trailing!, style: KText.secondary(context, size: 12)),
+                ]),
+                const SizedBox(height: 2),
+                subtitle,
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// Renders an FTS snippet, bolding the \u0001…\u0002 marked matches.
+class _Snippet extends StatelessWidget {
+  const _Snippet(this.snippet, {required this.fromMe});
+  final String snippet;
+  final bool fromMe;
+
+  @override
+  Widget build(BuildContext context) {
+    final base = KText.secondary(context);
+    final strong = base.copyWith(fontWeight: FontWeight.w700, color: KColors.primaryText.resolveFrom(context));
+    final spans = <TextSpan>[if (fromMe) TextSpan(text: 'You: ', style: base)];
+    var bold = false;
+    for (final part in snippet.replaceAll('\n', ' ').split(RegExp('[\u0001\u0002]'))) {
+      if (part.isNotEmpty) spans.add(TextSpan(text: part, style: bold ? strong : base));
+      bold = !bold;
+    }
+    return Text.rich(TextSpan(children: spans), maxLines: 2, overflow: TextOverflow.ellipsis);
   }
 }
 

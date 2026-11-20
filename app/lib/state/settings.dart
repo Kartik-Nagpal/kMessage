@@ -30,6 +30,7 @@ class Settings {
     this.fullSwipe = true,
     this.enterToSend = true,
     this.sendTypingIndicators = true,
+    this.backfill = true,
     this.notifications = true,
     this.notificationPreview = true,
     this.notificationSound = true,
@@ -45,6 +46,9 @@ class Settings {
   final bool fullSwipe;
   final bool enterToSend;
   final bool sendTypingIndicators;
+
+  /// Download full message history in the background (powers search).
+  final bool backfill;
   final bool notifications;
   final bool notificationPreview; // show message text in the notification
   final bool notificationSound;
@@ -63,6 +67,7 @@ class Settings {
     bool? fullSwipe,
     bool? enterToSend,
     bool? sendTypingIndicators,
+    bool? backfill,
     bool? notifications,
     bool? notificationPreview,
     bool? notificationSound,
@@ -78,6 +83,7 @@ class Settings {
         fullSwipe: fullSwipe ?? this.fullSwipe,
         enterToSend: enterToSend ?? this.enterToSend,
         sendTypingIndicators: sendTypingIndicators ?? this.sendTypingIndicators,
+        backfill: backfill ?? this.backfill,
         notifications: notifications ?? this.notifications,
         notificationPreview: notificationPreview ?? this.notificationPreview,
         notificationSound: notificationSound ?? this.notificationSound,
@@ -94,6 +100,7 @@ class Settings {
         'fullSwipe': fullSwipe,
         'enterToSend': enterToSend,
         'sendTypingIndicators': sendTypingIndicators,
+        'backfill': backfill,
         'notifications': notifications,
         'notificationPreview': notificationPreview,
         'notificationSound': notificationSound,
@@ -115,6 +122,7 @@ class Settings {
       fullSwipe: j['fullSwipe'] as bool? ?? d.fullSwipe,
       enterToSend: j['enterToSend'] as bool? ?? d.enterToSend,
       sendTypingIndicators: j['sendTypingIndicators'] as bool? ?? d.sendTypingIndicators,
+      backfill: j['backfill'] as bool? ?? d.backfill,
       notifications: j['notifications'] as bool? ?? d.notifications,
       notificationPreview: j['notificationPreview'] as bool? ?? d.notificationPreview,
       notificationSound: j['notificationSound'] as bool? ?? d.notificationSound,

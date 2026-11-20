@@ -121,6 +121,10 @@ class _SplitView extends StatelessWidget {
         const SingleActivator(LogicalKeyboardKey.keyP, control: true, shift: true): () {
           if (selected != null) s.togglePin(selected);
         },
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
+          s.setShowArchived(false);
+          ChatList.searchFocus.requestFocus();
+        },
         const SingleActivator(LogicalKeyboardKey.keyU, control: true, shift: true): () {
           if (selected != null) s.toggleRead(selected);
         },

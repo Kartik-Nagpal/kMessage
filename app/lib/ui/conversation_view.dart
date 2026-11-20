@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 
@@ -28,6 +29,22 @@ class ConversationView extends StatefulWidget {
 
 class _ConversationViewState extends State<ConversationView> with SingleTickerProviderStateMixin {
   final _scroll = ScrollController();
+  final _list = ListController();
+  String? _jumpedTo;
+
+  /// Scrolls to the search hit once it is in the thread.
+  void _maybeJump(AppState s, List<Message> msgs, bool typing) {
+    final target = s.highlightMessageId;
+    if (target == null) _jumpedTo = null;
+    if (target == null || target == _jumpedTo) return;
+    final i = msgs.indexWhere((m) => m.id == target);
+    if (i < 0) return;
+    _jumpedTo = target;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_list.isAttached) return;
+      _list.jumpToItem(index: i + (typing ? 1 : 0), scrollController: _scroll, alignment: 0.5);
+    });
+  }
 
   /// 0…_revealWidth: how far all bubbles are shifted left to show times.
   late final AnimationController _reveal =
@@ -47,6 +64,7 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
   @override
   void dispose() {
     _scroll.dispose();
+    _list.dispose();
     _reveal.dispose();
     super.dispose();
   }
@@ -65,6 +83,7 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
     final accent = conv.isRcs ? KColors.rcsBlue : KColors.smsGreen;
     final statusIdx = msgs.indexWhere((m) => m.fromMe && !m.isTombstone);
     final byId = {for (final m in msgs) m.id: m};
+    _maybeJump(s, msgs, typing);
 
     return Column(
       children: [
@@ -76,8 +95,9 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
             onHorizontalDragUpdate: (d) => _revealBy(d.delta.dx),
             onHorizontalDragEnd: (_) => _revealEnd(),
             onHorizontalDragCancel: _revealEnd,
-            child: ListView.builder(
+            child: SuperListView.builder(
               controller: _scroll,
+              listController: _list,
               reverse: true,
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
               itemCount: msgs.length + 1 + (typing ? 1 : 0),
@@ -98,7 +118,13 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
                     newer.timestamp.difference(m.timestamp).inMinutes < 60;
                 final sameAsOlder =
                     !showHeader && older.fromMe == m.fromMe && older.senderId == m.senderId && !older.isTombstone;
-                return Column(
+                return AnimatedContainer(
+                  duration: const Duration(milliseconds: 400),
+                  decoration: BoxDecoration(
+                    color: s.highlightMessageId == m.id ? KColors.searchHighlight.resolveFrom(context) : null,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (showHeader)
@@ -129,6 +155,7 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
                       ),
                     if (i == statusIdx) _StatusLabel(m),
                   ],
+                  ),
                 );
               },
             ),

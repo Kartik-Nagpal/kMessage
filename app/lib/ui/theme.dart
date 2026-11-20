@@ -2,6 +2,12 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 
 /// iMessage design tokens. Dynamic colors resolve for light/dark.
 abstract final class KColors {
+  /// Flash behind a message opened from search.
+  static const searchHighlight = CupertinoDynamicColor.withBrightness(
+    color: Color(0x40FFD60A),
+    darkColor: Color(0x50FFD60A),
+  );
+
   static const rcsBlue = Color(0xFF0A84FF);
   static const smsGreen = Color(0xFF30D158);
   static const unreadDot = Color(0xFF0A84FF);

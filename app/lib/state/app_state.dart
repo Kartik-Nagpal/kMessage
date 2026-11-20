@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../core_bridge/kcore.dart';
 import '../data/db.dart';
 import '../data/models.dart';
+import '../services/backfill.dart';
 import '../services/notifications.dart';
 import 'settings.dart';
 
@@ -52,6 +53,18 @@ class Thread {
     }
     messages.sort((a, b) => b.timestamp.compareTo(a.timestamp));
   }
+
+  /// Bulk insert (e.g. thousands of cached rows) with a single sort.
+  void addAll(Iterable<Message> msgs) {
+    final byId = {for (final m in messages) m.id: m};
+    for (final m in msgs) {
+      byId[m.id] = m;
+    }
+    messages
+      ..clear()
+      ..addAll(byId.values)
+      ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
+  }
 }
 
 class AppState extends ChangeNotifier {
@@ -74,6 +87,30 @@ class AppState extends ChangeNotifier {
     _localUnread.addAll(_loadList('local_unread'));
     _muted.addAll(_loadList('muted'));
     settings = Settings.fromJson(db.getKv('settings'));
+    backfill = BackfillWorker(
+      core: core,
+      db: db,
+      dataDir: dataDir,
+      isConnected: () => conn == ConnState.connected,
+      onConversations: _mergeListed,
+    );
+  }
+
+  /// Background history download for search (Phase 3).
+  late final BackfillWorker backfill;
+
+  void _maybeStartBackfill() {
+    if (settings.backfill && hasSession && conn == ConnState.connected) unawaited(backfill.start());
+  }
+
+  /// Conversations listed by the backfill (all inbox + archive pages).
+  void _mergeListed(List<Conversation> convs) {
+    for (final c in convs) {
+      _convs[c.id] = c;
+    }
+    db.upsertConversations(convs);
+    mergeGooglePins(convs);
+    notifyListeners();
   }
 
   // ----------------------------------------------------------------- settings
@@ -81,7 +118,9 @@ class AppState extends ChangeNotifier {
   late Settings settings;
 
   void updateSettings(Settings next) {
+    final toggledBackfill = next.backfill != settings.backfill;
     settings = next;
+    if (toggledBackfill) next.backfill ? _maybeStartBackfill() : backfill.stop();
     db.setKv('settings', jsonEncode(next.toJson()));
     notifyListeners();
   }
@@ -430,7 +469,10 @@ class AppState extends ChangeNotifier {
     for (var i = 0; i < 90 && conn != ConnState.connected; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 500));
     }
-    if (conn == ConnState.connected) await refreshConversations();
+    if (conn == ConnState.connected) {
+      await refreshConversations();
+      _maybeStartBackfill();
+    }
   }
 
   Future<void> refreshConversations() async {
@@ -483,14 +525,66 @@ class AppState extends ChangeNotifier {
     if (_localUnread.remove(convId)) _saveList('local_unread', _localUnread);
     final draft = _replyTo[convId];
     if (draft != null && !canReply(draft)) _replyTo.remove(convId);
-    final t = _threads.putIfAbsent(convId, () {
-      final t = Thread(convId);
-      db.messages(convId).forEach(t.upsert); // instant from cache
-      return t;
-    });
+    final t = _threadFor(convId);
     notifyListeners();
     await _fetchLatest(t);
     _markRead(convId);
+  }
+
+  Thread _threadFor(String convId) => _threads.putIfAbsent(convId, () {
+        return Thread(convId)..addAll(db.messages(convId)); // instant from cache
+      });
+
+  /// Message to scroll to and flash in the open conversation (from search).
+  String? highlightMessageId;
+  Timer? _highlightTimer;
+
+  /// Opens a chat scrolled to [msgId], loading the history around it from
+  /// the local cache.
+  Future<void> openMessage(String convId, String msgId, DateTime ts) async {
+    final t = _threadFor(convId);
+    if (!t.messages.any((m) => m.id == msgId)) {
+      final us = ts.microsecondsSinceEpoch;
+      t.addAll([...db.messagesSince(convId, us), ...db.messagesBefore(convId, us, limit: 30)]);
+      final oldest = t.messages.lastWhere((m) => !m.isPending, orElse: () => t.messages.last);
+      t.cursor = {'lastItemId': oldest.id, 'lastItemTimestamp': oldest.timestamp.microsecondsSinceEpoch};
+      t.reachedStart = false;
+    }
+    highlightMessageId = msgId;
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 3), () {
+      highlightMessageId = null;
+      notifyListeners();
+    });
+    await select(convId);
+  }
+
+  // ------------------------------------------------------------------- search
+
+  String _searchKey = '';
+  int _searchWrites = -1;
+  SearchResults _searchResults = SearchResults.empty;
+
+  /// Chats whose name or participants match, plus full-text message hits
+  /// (newest first) from the local index. Cached until the query or the
+  /// message table changes.
+  SearchResults search(String query) {
+    final q = query.trim();
+    if (q.isEmpty) return SearchResults.empty;
+    if (q == _searchKey && db.messageWrites == _searchWrites) return _searchResults;
+    final lower = q.toLowerCase();
+    final digits = q.replaceAll(RegExp(r'\D'), '');
+    bool matches(Conversation c) =>
+        c.name.toLowerCase().contains(lower) ||
+        c.participants.any((p) =>
+            p.fullName.toLowerCase().contains(lower) ||
+            (digits.length >= 3 && p.number.replaceAll(RegExp(r'\D'), '').contains(digits)));
+    final convs = _convs.values.where((c) => !c.deleted && matches(c)).toList()
+      ..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
+    final hits = db.searchMessages(q).where((h) => !(_convs[h.message.conversationId]?.deleted ?? false)).toList();
+    _searchKey = q;
+    _searchWrites = db.messageWrites;
+    return _searchResults = SearchResults(convs.take(20).toList(), hits);
   }
 
   Future<void> _fetchLatest(Thread t) async {
@@ -505,6 +599,19 @@ class AppState extends ChangeNotifier {
   Future<void> loadOlder(String convId) async {
     final t = _threads[convId];
     if (t == null || t.loadingMore || t.reachedStart) return;
+    // Fully downloaded chats page from the local cache (no phone round trip).
+    if ((db.backfillRow(convId)?.done ?? false) && t.messages.isNotEmpty) {
+      final oldest = t.messages.lastWhere((m) => !m.isPending, orElse: () => t.messages.last);
+      final older = db.messagesBefore(convId, oldest.timestamp.microsecondsSinceEpoch, limit: 100);
+      if (older.isNotEmpty) {
+        t.addAll(older);
+        notifyListeners();
+        return;
+      }
+      t.reachedStart = true;
+      notifyListeners();
+      return;
+    }
     if (t.cursor == null && t.messages.isNotEmpty) {
       // No cursor yet (only cache loaded): build one from the oldest message.
       final oldest = t.messages.lastWhere((m) => !m.isPending, orElse: () => t.messages.last);
@@ -583,7 +690,12 @@ class AppState extends ChangeNotifier {
   void _onEvent(Map<String, dynamic> e) {
     switch (e['kind']) {
       case 'state':
+        final was = conn;
         conn = ConnState.parse(e['state'] as String?);
+        // Reconnects (e.g. after the phone was offline) resume the backfill.
+        if (was != ConnState.connected && conn == ConnState.connected && _convs.isNotEmpty) {
+          _maybeStartBackfill();
+        }
         connDetail = e['detail'] as String? ?? '';
         if (conn == ConnState.reauthRequired) hasSession = false;
       case 'pair_emoji':
@@ -684,6 +796,15 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _sub.cancel();
+    backfill.stop();
+    _highlightTimer?.cancel();
     super.dispose();
   }
+}
+
+class SearchResults {
+  const SearchResults(this.conversations, this.messages);
+  static const empty = SearchResults([], []);
+  final List<Conversation> conversations;
+  final List<SearchHit> messages;
 }
