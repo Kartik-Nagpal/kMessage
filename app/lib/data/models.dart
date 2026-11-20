@@ -30,6 +30,7 @@ class Conversation {
   bool get unread => json['unread'] as bool? ?? false;
   bool get pinned => json['pinned'] as bool? ?? false;
   bool get archived => json['archived'] as bool? ?? false;
+  bool get deleted => json['deleted'] as bool? ?? false;
   bool get readOnly => json['readOnly'] as bool? ?? false;
   DateTime get lastMessageAt => _ts(json['lastMessageAt']);
   String get lastMessageId => json['lastMessageId'] as String? ?? '';

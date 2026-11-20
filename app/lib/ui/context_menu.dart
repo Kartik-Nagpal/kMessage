@@ -1,0 +1,138 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
+
+import 'theme.dart';
+
+class MenuItem {
+  const MenuItem(this.label, this.icon, this.onTap, {this.destructive = false});
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool destructive;
+}
+
+const _menuSurface = CupertinoDynamicColor.withBrightness(
+  color: Color(0xF2F6F6F6),
+  darkColor: Color(0xF22C2C2E),
+);
+
+/// Shows a macOS/iOS-style context menu at [position] (global coordinates).
+/// An optional [header] (e.g. the tapback bar) is drawn above the items.
+Future<void> showContextMenu(
+  BuildContext context, {
+  required Offset position,
+  required List<MenuItem> items,
+  Widget? header,
+}) async {
+  final overlay = Overlay.of(context);
+  late OverlayEntry entry;
+  void close() => entry.remove();
+  entry = OverlayEntry(
+    builder: (ctx) {
+      final screen = MediaQuery.sizeOf(ctx);
+      const width = 230.0;
+      final height = items.length * 36.0 + 12 + (header != null ? 56 : 0);
+      final left = position.dx.clamp(8.0, screen.width - width - 8);
+      final top = position.dy.clamp(8.0, screen.height - height - 8);
+      return Stack(
+        children: [
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: close,
+              onSecondaryTap: close,
+            ),
+          ),
+          Positioned(
+            left: left,
+            top: top,
+            width: width,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (header != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _CloseScope(close: close, child: header),
+                  ),
+                Container(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  decoration: BoxDecoration(
+                    color: _menuSurface.resolveFrom(ctx),
+                    borderRadius: BorderRadius.circular(12),
+                    boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 24, offset: Offset(0, 8))],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final item in items)
+                        _MenuRow(item: item, onDone: close),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    },
+  );
+  overlay.insert(entry);
+}
+
+/// Lets header widgets (tapback bar) close the menu after acting.
+class _CloseScope extends InheritedWidget {
+  const _CloseScope({required this.close, required super.child});
+  final VoidCallback close;
+  @override
+  bool updateShouldNotify(_CloseScope old) => false;
+}
+
+void closeContextMenu(BuildContext context) =>
+    context.getInheritedWidgetOfExactType<_CloseScope>()?.close();
+
+class _MenuRow extends StatefulWidget {
+  const _MenuRow({required this.item, required this.onDone});
+  final MenuItem item;
+  final VoidCallback onDone;
+
+  @override
+  State<_MenuRow> createState() => _MenuRowState();
+}
+
+class _MenuRowState extends State<_MenuRow> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = widget.item.destructive
+        ? const Color(0xFFFF453A)
+        : (_hover ? const Color(0xFFFFFFFF) : KColors.primaryText.resolveFrom(context));
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          widget.onDone();
+          widget.item.onTap();
+        },
+        child: Container(
+          height: 36,
+          margin: const EdgeInsets.symmetric(horizontal: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: _hover && !widget.item.destructive ? KColors.rcsBlue : null,
+            borderRadius: BorderRadius.circular(6),
+          ),
+          child: Row(
+            children: [
+              Expanded(child: Text(widget.item.label, style: TextStyle(fontSize: 14, color: color))),
+              Icon(widget.item.icon, size: 17, color: color),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

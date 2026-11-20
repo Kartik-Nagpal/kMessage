@@ -1,11 +1,13 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 
 import '../data/models.dart';
+import '../state/app_state.dart';
 import 'app_scope.dart';
+import 'context_menu.dart';
+import 'swipe_actions.dart';
 import 'theme.dart';
 
-/// Sidebar list of conversations. Phase 2 adds the pinned-bubble grid above
-/// it and iMessage swipe actions on rows.
+/// Sidebar: iMessage pinned-bubble grid above the swipeable conversation list.
 class ChatList extends StatelessWidget {
   const ChatList({super.key, required this.onOpen});
   final ValueChanged<String> onOpen;
@@ -14,104 +16,323 @@ class ChatList extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     final convs = s.conversations;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-          child: Text('Messages',
-              style: KText.title(context).copyWith(fontSize: 26, fontWeight: FontWeight.w700)),
+    final pins = s.pinnedConversations;
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+            child: Text('Messages', style: KText.title(context).copyWith(fontSize: 26, fontWeight: FontWeight.w700)),
+          ),
         ),
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 12),
-          child: CupertinoSearchTextField(placeholder: 'Search'), // wired up in Phase 3
+        const SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12),
+            child: CupertinoSearchTextField(placeholder: 'Search'), // wired up in Phase 3
+          ),
         ),
-        const SizedBox(height: 8),
-        Expanded(
-          child: convs.isEmpty
-              ? Center(child: Text('No conversations yet', style: KText.secondary(context)))
-              : ListView.builder(
-                  itemCount: convs.length,
-                  itemExtent: 76,
-                  itemBuilder: (context, i) => _ChatRow(
-                    conv: convs[i],
-                    selected: convs[i].id == s.selectedId,
-                    typing: s.isTyping(convs[i].id),
-                    onTap: () => onOpen(convs[i].id),
-                  ),
-                ),
-        ),
+        if (pins.isNotEmpty) SliverToBoxAdapter(child: PinnedGrid(pins: pins, onOpen: onOpen)),
+        const SliverToBoxAdapter(child: SizedBox(height: 6)),
+        if (convs.isEmpty && pins.isEmpty)
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(child: Text('No conversations yet', style: KText.secondary(context))),
+          )
+        else
+          SliverFixedExtentList(
+            itemExtent: 76,
+            delegate: SliverChildBuilderDelegate(
+              childCount: convs.length,
+              (context, i) => _ChatRow(
+                key: ValueKey(convs[i].id),
+                conv: convs[i],
+                selected: convs[i].id == s.selectedId,
+                onTap: () => onOpen(convs[i].id),
+              ),
+            ),
+          ),
       ],
     );
   }
 }
 
+/// Shared actions for a conversation (row swipes and right-click menus).
+List<MenuItem> conversationMenu(BuildContext context, Conversation c) {
+  final s = AppScope.read(context);
+  return [
+    MenuItem(s.isPinned(c.id) ? 'Unpin' : 'Pin', s.isPinned(c.id) ? CupertinoIcons.pin_slash : CupertinoIcons.pin,
+        () => s.togglePin(c.id)),
+    MenuItem(s.isUnread(c) ? 'Mark as Read' : 'Mark as Unread',
+        s.isUnread(c) ? CupertinoIcons.envelope_open : CupertinoIcons.envelope_badge, () => s.toggleRead(c.id)),
+    MenuItem(s.isMuted(c.id) ? 'Show Alerts' : 'Hide Alerts',
+        s.isMuted(c.id) ? CupertinoIcons.bell : CupertinoIcons.bell_slash, () => s.toggleMute(c.id)),
+    MenuItem('Delete', CupertinoIcons.trash, () => confirmDelete(context, c), destructive: true),
+  ];
+}
+
+Future<void> confirmDelete(BuildContext context, Conversation c) async {
+  final s = AppScope.read(context);
+  final ok = await showCupertinoDialog<bool>(
+    context: context,
+    barrierDismissible: true,
+    builder: (ctx) => CupertinoAlertDialog(
+      title: Text('Delete conversation with ${c.name}?'),
+      content: const Text('This deletes it from your phone too. This can’t be undone.'),
+      actions: [
+        CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        CupertinoDialogAction(isDestructiveAction: true, onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+      ],
+    ),
+  );
+  if (ok == true) await s.deleteConversation(c.id);
+}
+
 class _ChatRow extends StatelessWidget {
-  const _ChatRow({required this.conv, required this.selected, required this.typing, required this.onTap});
+  const _ChatRow({super.key, required this.conv, required this.selected, required this.onTap});
   final Conversation conv;
   final bool selected;
-  final bool typing;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final unread = s.isUnread(conv);
+    final muted = s.isMuted(conv.id);
+    final typing = s.isTyping(conv.id);
     final fg = selected ? const Color(0xFFFFFFFF) : null;
     final secondary = selected ? const Color(0xDDFFFFFF) : KColors.secondaryText.resolveFrom(context);
     final preview = typing ? 'typing…' : (conv.previewFromMe ? 'You: ${conv.preview}' : conv.preview);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 8),
-        padding: const EdgeInsets.only(left: 4, right: 10),
-        decoration: BoxDecoration(
-          color: selected ? KColors.selectedRow.resolveFrom(context) : null,
-          borderRadius: BorderRadius.circular(10),
+    final bg = KColors.sidebar.resolveFrom(context);
+
+    return SwipeActions(
+      leading: [
+        SwipeAction(
+          label: unread ? 'Read' : 'Unread',
+          icon: unread ? CupertinoIcons.chat_bubble_fill : CupertinoIcons.chat_bubble_text_fill,
+          color: KColors.rcsBlue,
+          onTap: () => s.toggleRead(conv.id),
         ),
-        child: Row(
-          children: [
-            SizedBox(
-              width: 14,
-              child: conv.unread && !selected
-                  ? Center(
-                      child: Container(
-                        width: 9,
-                        height: 9,
-                        decoration: const BoxDecoration(color: KColors.unreadDot, shape: BoxShape.circle),
-                      ),
-                    )
-                  : null,
+      ],
+      trailing: [
+        SwipeAction(
+          label: 'Delete',
+          icon: CupertinoIcons.trash_fill,
+          color: const Color(0xFFFF3B30),
+          onTap: () => confirmDelete(context, conv),
+        ),
+        SwipeAction(
+          label: muted ? 'Show Alerts' : 'Hide Alerts',
+          icon: muted ? CupertinoIcons.bell_fill : CupertinoIcons.bell_slash_fill,
+          color: const Color(0xFF5E5CE6),
+          onTap: () => s.toggleMute(conv.id),
+        ),
+      ],
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        onSecondaryTapUp: (d) =>
+            showContextMenu(context, position: d.globalPosition, items: conversationMenu(context, conv)),
+        child: Container(
+          color: bg, // opaque so swipe buttons don't show through
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Container(
+            padding: const EdgeInsets.only(left: 4, right: 10),
+            decoration: BoxDecoration(
+              color: selected ? KColors.selectedRow.resolveFrom(context) : null,
+              borderRadius: BorderRadius.circular(10),
             ),
-            Avatar(name: conv.name, isGroup: conv.isGroup, size: 44),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 14,
+                  child: unread && !selected
+                      ? Center(
+                          child: Container(
+                            width: 9,
+                            height: 9,
+                            decoration: const BoxDecoration(color: KColors.unreadDot, shape: BoxShape.circle),
+                          ),
+                        )
+                      : null,
+                ),
+                Avatar(name: conv.name, isGroup: conv.isGroup, size: 44),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: Text(conv.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: KText.title(context).copyWith(color: fg)),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(conv.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: KText.title(context).copyWith(color: fg)),
+                          ),
+                          if (muted)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 4),
+                              child: Icon(CupertinoIcons.bell_slash_fill, size: 12, color: secondary),
+                            ),
+                          Text(shortTime(conv.lastMessageAt),
+                              style: KText.secondary(context, size: 12).copyWith(color: secondary)),
+                        ],
                       ),
-                      Text(shortTime(conv.lastMessageAt),
-                          style: KText.secondary(context, size: 12).copyWith(color: secondary)),
+                      const SizedBox(height: 2),
+                      Text(preview,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: KText.secondary(context).copyWith(
+                              color: secondary, fontStyle: typing ? FontStyle.italic : FontStyle.normal)),
                     ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(preview,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: KText.secondary(context).copyWith(
-                          color: secondary, fontStyle: typing ? FontStyle.italic : FontStyle.normal)),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
+      ),
+    );
+  }
+}
+
+/// iMessage pinned conversations: large avatar bubbles in a 3-column grid.
+/// Drag a pin onto another to reorder; right-click for the menu.
+class PinnedGrid extends StatelessWidget {
+  const PinnedGrid({super.key, required this.pins, required this.onOpen});
+  final List<Conversation> pins;
+  final ValueChanged<String> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 12, 8, 4),
+      child: LayoutBuilder(builder: (context, constraints) {
+        final cell = constraints.maxWidth / 3;
+        return Wrap(
+          children: [
+            for (var i = 0; i < pins.length; i++)
+              SizedBox(width: cell, child: _PinSlot(conv: pins[i], index: i, onOpen: onOpen)),
+          ],
+        );
+      }),
+    );
+  }
+}
+
+class _PinSlot extends StatelessWidget {
+  const _PinSlot({required this.conv, required this.index, required this.onOpen});
+  final Conversation conv;
+  final int index;
+  final ValueChanged<String> onOpen;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    return DragTarget<String>(
+      onWillAcceptWithDetails: (d) => d.data != conv.id,
+      onAcceptWithDetails: (d) => s.movePin(d.data, index),
+      builder: (context, candidates, _) {
+        final pin = _PinBubble(conv: conv, state: s, highlight: candidates.isNotEmpty);
+        return LongPressDraggable<String>(
+          data: conv.id,
+          delay: const Duration(milliseconds: 250),
+          feedback: Opacity(opacity: 0.85, child: SizedBox(width: 90, child: pin)),
+          childWhenDragging: Opacity(opacity: 0.3, child: pin),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => onOpen(conv.id),
+            onSecondaryTapUp: (d) =>
+                showContextMenu(context, position: d.globalPosition, items: conversationMenu(context, conv)),
+            child: pin,
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _PinBubble extends StatelessWidget {
+  const _PinBubble({required this.conv, required this.state, this.highlight = false});
+  final Conversation conv;
+  final AppState state;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = state.selectedId == conv.id;
+    final unread = state.isUnread(conv);
+    final typing = state.isTyping(conv.id);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            width: 72,
+            height: 72,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: selected || highlight ? KColors.rcsBlue : const Color(0x00000000),
+                      width: 2.5,
+                    ),
+                  ),
+                  child: Avatar(name: conv.name, isGroup: conv.isGroup, size: 62),
+                ),
+                if (unread)
+                  Positioned(
+                    left: -2,
+                    top: 30,
+                    child: Container(
+                      width: 11,
+                      height: 11,
+                      decoration: BoxDecoration(
+                        color: KColors.unreadDot,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: KColors.sidebar.resolveFrom(context), width: 2),
+                      ),
+                    ),
+                  ),
+                // iMessage shows the latest unread/typing as a small bubble over the pin.
+                if (typing || unread)
+                  Positioned(
+                    top: -8,
+                    right: -6,
+                    child: Container(
+                      constraints: const BoxConstraints(maxWidth: 84),
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: KColors.composerFill.resolveFrom(context),
+                        borderRadius: BorderRadius.circular(10),
+                        boxShadow: const [BoxShadow(color: Color(0x30000000), blurRadius: 4)],
+                      ),
+                      child: Text(typing ? '•••' : conv.preview,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: KText.secondary(context, size: 10)
+                              .copyWith(color: KColors.primaryText.resolveFrom(context))),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(conv.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: KText.secondary(context, size: 12).copyWith(
+                  color: KColors.primaryText.resolveFrom(context),
+                  fontWeight: unread ? FontWeight.w600 : FontWeight.normal)),
+        ],
       ),
     );
   }

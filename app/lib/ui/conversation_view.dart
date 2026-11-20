@@ -1,12 +1,22 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 
 import '../data/models.dart';
 import '../state/app_state.dart';
 import 'app_scope.dart';
+import 'context_menu.dart';
 import 'theme.dart';
+
+/// iMessage's six tapbacks, mapped to Google's native reaction types so they
+/// render as real reactions on Android (‼️ → 😮, ❓ → 🤔).
+const tapbacks = ['❤️', '👍', '👎', '😂', '😮', '🤔'];
+
+const _revealWidth = 72.0; // how far bubbles slide to reveal timestamps
+const _replyTrigger = 64.0; // swipe-right distance that triggers reply
 
 class ConversationView extends StatefulWidget {
   const ConversationView({super.key, required this.convId});
@@ -16,8 +26,12 @@ class ConversationView extends StatefulWidget {
   State<ConversationView> createState() => _ConversationViewState();
 }
 
-class _ConversationViewState extends State<ConversationView> {
+class _ConversationViewState extends State<ConversationView> with SingleTickerProviderStateMixin {
   final _scroll = ScrollController();
+
+  /// 0…_revealWidth: how far all bubbles are shifted left to show times.
+  late final AnimationController _reveal =
+      AnimationController(vsync: this, lowerBound: 0, upperBound: _revealWidth);
 
   @override
   void initState() {
@@ -33,8 +47,12 @@ class _ConversationViewState extends State<ConversationView> {
   @override
   void dispose() {
     _scroll.dispose();
+    _reveal.dispose();
     super.dispose();
   }
+
+  void _revealBy(double dx) => _reveal.value = (_reveal.value - dx).clamp(0, _revealWidth);
+  void _revealEnd() => _reveal.animateBack(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
 
   @override
   Widget build(BuildContext context) {
@@ -45,67 +63,116 @@ class _ConversationViewState extends State<ConversationView> {
     final msgs = thread?.messages ?? const <Message>[];
     final typing = s.isTyping(widget.convId);
     final accent = conv.isRcs ? KColors.rcsBlue : KColors.smsGreen;
-    // Index of newest outgoing, non-pending-failed message gets the status label.
     final statusIdx = msgs.indexWhere((m) => m.fromMe && !m.isTombstone);
+    final byId = {for (final m in msgs) m.id: m};
 
     return Column(
       children: [
         _Header(conv: conv),
         Container(height: 0.5, color: KColors.separator.resolveFrom(context)),
         Expanded(
-          child: ListView.builder(
-            controller: _scroll,
-            reverse: true,
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            itemCount: msgs.length + 1 + (typing ? 1 : 0),
-            itemBuilder: (context, i) {
-              if (typing) {
-                if (i == 0) return const _TypingBubble();
-                i -= 1;
-              }
-              if (i == msgs.length) {
-                return _TopLoader(thread: thread);
-              }
-              final m = msgs[i];
-              final older = i + 1 < msgs.length ? msgs[i + 1] : null;
-              final newer = i > 0 ? msgs[i - 1] : null;
-              final showHeader = older == null || m.timestamp.difference(older.timestamp).inMinutes >= 60;
-              final sameAsNewer = newer != null &&
-                  newer.fromMe == m.fromMe &&
-                  newer.senderId == m.senderId &&
-                  !newer.isTombstone &&
-                  newer.timestamp.difference(m.timestamp).inMinutes < 60;
-              final sameAsOlder = !showHeader &&
-                  older.fromMe == m.fromMe &&
-                  older.senderId == m.senderId &&
-                  !older.isTombstone;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (showHeader)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 14, bottom: 6),
-                      child: Text(headerTime(m.timestamp),
-                          textAlign: TextAlign.center, style: KText.secondary(context, size: 11)),
-                    ),
-                  if (m.isTombstone)
-                    _Tombstone(m)
-                  else
-                    _Bubble(
-                      message: m,
-                      accent: m.isSms ? KColors.smsGreen : accent,
-                      tail: !sameAsNewer,
-                      senderName: conv.isGroup && !m.fromMe && !sameAsOlder
-                          ? (m.senderName.isNotEmpty ? m.senderName : conv.participantName(m.senderId))
-                          : null,
-                    ),
-                  if (i == statusIdx) _StatusLabel(m),
-                ],
-              );
-            },
+          // Swiping left anywhere in the thread reveals timestamps (iMessage).
+          child: GestureDetector(
+            onHorizontalDragUpdate: (d) => _revealBy(d.delta.dx),
+            onHorizontalDragEnd: (_) => _revealEnd(),
+            onHorizontalDragCancel: _revealEnd,
+            child: ListView.builder(
+              controller: _scroll,
+              reverse: true,
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+              itemCount: msgs.length + 1 + (typing ? 1 : 0),
+              itemBuilder: (context, i) {
+                if (typing) {
+                  if (i == 0) return const _TypingBubble();
+                  i -= 1;
+                }
+                if (i == msgs.length) return _TopLoader(thread: thread);
+                final m = msgs[i];
+                final older = i + 1 < msgs.length ? msgs[i + 1] : null;
+                final newer = i > 0 ? msgs[i - 1] : null;
+                final showHeader = older == null || m.timestamp.difference(older.timestamp).inMinutes >= 60;
+                final sameAsNewer = newer != null &&
+                    newer.fromMe == m.fromMe &&
+                    newer.senderId == m.senderId &&
+                    !newer.isTombstone &&
+                    newer.timestamp.difference(m.timestamp).inMinutes < 60;
+                final sameAsOlder =
+                    !showHeader && older.fromMe == m.fromMe && older.senderId == m.senderId && !older.isTombstone;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (showHeader)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 14, bottom: 6),
+                        child: Text(headerTime(m.timestamp),
+                            textAlign: TextAlign.center, style: KText.secondary(context, size: 11)),
+                      ),
+                    if (m.isTombstone)
+                      _Tombstone(m)
+                    else
+                      _RevealRow(
+                        reveal: _reveal,
+                        time: m.timestamp,
+                        fromMe: m.fromMe,
+                        child: _MessageBubble(
+                          message: m,
+                          replyTo: m.replyToId.isNotEmpty ? (byId[m.replyToId] ?? _missingReply) : null,
+                          accent: m.isSms ? KColors.smsGreen : accent,
+                          tail: !sameAsNewer,
+                          myId: s.myParticipantId(conv.id),
+                          senderName: conv.isGroup && !m.fromMe && !sameAsOlder
+                              ? (m.senderName.isNotEmpty ? m.senderName : conv.participantName(m.senderId))
+                              : null,
+                          onRevealDrag: _revealBy,
+                          onRevealEnd: _revealEnd,
+                        ),
+                      ),
+                    if (i == statusIdx) _StatusLabel(m),
+                  ],
+                );
+              },
+            ),
           ),
         ),
         _Composer(convId: widget.convId, rcs: conv.isRcs, readOnly: conv.readOnly),
+      ],
+    );
+  }
+}
+
+/// Placeholder when a replied-to message isn't loaded locally.
+final _missingReply = Message({'id': '', 'text': 'Original message', 'status': 'other'});
+
+/// Slides its bubble left by [reveal] and fades in the time on the right.
+class _RevealRow extends AnimatedWidget {
+  const _RevealRow({required Animation<double> reveal, required this.time, required this.fromMe, required this.child})
+      : super(listenable: reveal);
+  final DateTime time;
+  final bool fromMe;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final v = (listenable as Animation<double>).value;
+    final h12 = time.hour % 12 == 0 ? 12 : time.hour % 12;
+    final label = '$h12:${time.minute.toString().padLeft(2, '0')} ${time.hour < 12 ? 'AM' : 'PM'}';
+    return Stack(
+      alignment: Alignment.centerRight,
+      children: [
+        // Outgoing bubbles slide fully; incoming ones stay put like iMessage
+        // only shifting the time into view.
+        Transform.translate(offset: Offset(fromMe ? -v : 0, 0), child: child),
+        if (v > 0)
+          Positioned(
+            right: -_revealWidth + v,
+            child: Opacity(
+              opacity: (v / _revealWidth).clamp(0, 1),
+              child: SizedBox(
+                width: _revealWidth - 8,
+                child: Text(label, textAlign: TextAlign.right, style: KText.secondary(context, size: 11)),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -117,6 +184,7 @@ class _Header extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // NOTE: known discoloration issue (see README "Known issues") — postponed.
     return Container(
       color: KColors.sidebar.resolveFrom(context),
       padding: const EdgeInsets.symmetric(vertical: 10),
@@ -124,8 +192,8 @@ class _Header extends StatelessWidget {
         children: [
           Avatar(name: conv.name, isGroup: conv.isGroup, size: 46),
           const SizedBox(height: 4),
-          Text(conv.name, style: KText.secondary(context, size: 12).copyWith(
-              color: KColors.primaryText.resolveFrom(context))),
+          Text(conv.name,
+              style: KText.secondary(context, size: 12).copyWith(color: KColors.primaryText.resolveFrom(context))),
         ],
       ),
     );
@@ -145,9 +213,226 @@ class _TopLoader extends StatelessWidget {
   }
 }
 
-class _Bubble extends StatelessWidget {
-  const _Bubble({required this.message, required this.accent, required this.tail, this.senderName});
+/// A message with all its interactions: hover actions, double-click and
+/// right-click tapbacks, swipe-right to reply, swipe-left to reveal times.
+class _MessageBubble extends StatefulWidget {
+  const _MessageBubble({
+    required this.message,
+    required this.accent,
+    required this.tail,
+    required this.myId,
+    required this.onRevealDrag,
+    required this.onRevealEnd,
+    this.replyTo,
+    this.senderName,
+  });
   final Message message;
+  final Message? replyTo;
+  final Color accent;
+  final bool tail;
+  final String myId;
+  final String? senderName;
+  final ValueChanged<double> onRevealDrag;
+  final VoidCallback onRevealEnd;
+
+  @override
+  State<_MessageBubble> createState() => _MessageBubbleState();
+}
+
+class _MessageBubbleState extends State<_MessageBubble> {
+  bool _hover = false;
+  double _replyDrag = 0;
+  bool _draggingReply = false;
+  bool _decided = false; // drag direction locked for this gesture
+
+  Message get m => widget.message;
+
+  void _openMenu(Offset pos) {
+    final s = AppScope.read(context);
+    showContextMenu(
+      context,
+      position: pos,
+      header: _TapbackBar(message: m, myId: widget.myId),
+      items: [
+        MenuItem('Reply', CupertinoIcons.reply, () => s.setReplyTo(m.conversationId, m)),
+        if (m.text.isNotEmpty)
+          MenuItem('Copy', CupertinoIcons.doc_on_doc, () => Clipboard.setData(ClipboardData(text: m.text))),
+        MenuItem('Delete for Me', CupertinoIcons.trash, () => s.deleteMessage(m), destructive: true),
+      ],
+    );
+  }
+
+  void _openTapbacks() {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    final pos = box.localToGlobal(Offset(m.fromMe ? box.size.width - 230 : 0, -60));
+    showContextMenu(context, position: pos, header: _TapbackBar(message: m, myId: widget.myId), items: const []);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final me = m.fromMe;
+    final canInteract = !m.isPending && !m.isDeleted;
+    final bubble = _BubbleBody(
+      message: m,
+      replyTo: widget.replyTo,
+      accent: widget.accent,
+      tail: widget.tail,
+      senderName: widget.senderName,
+    );
+    final hoverBar = AnimatedOpacity(
+      duration: const Duration(milliseconds: 100),
+      opacity: _hover && canInteract ? 1 : 0,
+      child: IgnorePointer(
+        ignoring: !(_hover && canInteract),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          _HoverButton(icon: CupertinoIcons.smiley, tooltip: 'React', onTap: _openTapbacks),
+          _HoverButton(
+              icon: CupertinoIcons.reply,
+              tooltip: 'Reply',
+              onTap: () => AppScope.read(context).setReplyTo(m.conversationId, m)),
+        ]),
+      ),
+    );
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onDoubleTap: canInteract ? _openTapbacks : null,
+        onSecondaryTapUp: canInteract ? (d) => _openMenu(d.globalPosition) : null,
+        onLongPressStart: canInteract ? (d) => _openMenu(d.globalPosition) : null,
+        onHorizontalDragStart: (_) => _decided = false,
+        onHorizontalDragUpdate: (d) {
+          // Right → reply on this bubble; left → timestamp reveal for the thread.
+          if (!_decided) {
+            _draggingReply = d.delta.dx > 0 && canInteract;
+            _decided = true;
+          }
+          if (_draggingReply) {
+            setState(() => _replyDrag = (_replyDrag + d.delta.dx).clamp(0, _replyTrigger * 1.4));
+          } else {
+            widget.onRevealDrag(d.delta.dx);
+          }
+        },
+        onHorizontalDragEnd: (_) {
+          if (_draggingReply) {
+            if (_replyDrag >= _replyTrigger) {
+              HapticFeedback.lightImpact();
+              AppScope.read(context).setReplyTo(m.conversationId, m);
+            }
+            setState(() => _replyDrag = 0);
+          } else {
+            widget.onRevealEnd();
+          }
+        },
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            if (_replyDrag > 0)
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                child: Opacity(
+                  opacity: (_replyDrag / _replyTrigger).clamp(0, 1),
+                  child: Icon(CupertinoIcons.arrowshape_turn_up_left_fill,
+                      size: 20,
+                      color: _replyDrag >= _replyTrigger
+                          ? KColors.rcsBlue
+                          : KColors.secondaryText.resolveFrom(context)),
+                ),
+              ),
+            AnimatedContainer(
+              duration: Duration(milliseconds: _replyDrag == 0 ? 180 : 0),
+              transform: Matrix4.translationValues(_replyDrag, 0, 0),
+              child: Row(
+                mainAxisAlignment: me ? MainAxisAlignment.end : MainAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (me) hoverBar,
+                  Flexible(child: bubble),
+                  if (!me) hoverBar,
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HoverButton extends StatelessWidget {
+  const _HoverButton({required this.icon, required this.tooltip, required this.onTap});
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: tooltip,
+      button: true,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          margin: const EdgeInsets.symmetric(horizontal: 3),
+          padding: const EdgeInsets.all(5),
+          decoration: BoxDecoration(color: KColors.incomingBubble.resolveFrom(context), shape: BoxShape.circle),
+          child: Icon(icon, size: 15, color: KColors.secondaryText.resolveFrom(context)),
+        ),
+      ),
+    );
+  }
+}
+
+/// The ❤️👍👎😂😮🤔 strip shown above a bubble's menu.
+class _TapbackBar extends StatelessWidget {
+  const _TapbackBar({required this.message, required this.myId});
+  final Message message;
+  final String myId;
+
+  @override
+  Widget build(BuildContext context) {
+    final mine = message.reactions.where((r) => r.participantIds.contains(myId)).map((r) => r.emoji).toSet();
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: BoxDecoration(
+        color: KColors.composerFill.resolveFrom(context),
+        borderRadius: BorderRadius.circular(24),
+        boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 20, offset: Offset(0, 6))],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final e in tapbacks)
+            GestureDetector(
+              onTap: () {
+                closeContextMenu(context);
+                AppScope.read(context).react(message, e);
+              },
+              child: Container(
+                width: 36,
+                height: 36,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: mine.contains(e) ? KColors.rcsBlue : null,
+                ),
+                child: Text(e, style: const TextStyle(fontSize: 20)),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BubbleBody extends StatelessWidget {
+  const _BubbleBody({required this.message, required this.accent, required this.tail, this.replyTo, this.senderName});
+  final Message message;
+  final Message? replyTo;
   final Color accent;
   final bool tail;
   final String? senderName;
@@ -168,57 +453,70 @@ class _Bubble extends StatelessWidget {
     );
     final text = m.isDeleted ? 'Message deleted' : m.text;
     final reactions = m.reactions.where((x) => x.emoji.isNotEmpty).toList();
+    final images = m.media.where((x) => x.isImage).toList();
+    final files = m.media.where((x) => !x.isImage).toList();
+    final maxW = MediaQuery.sizeOf(context).width * 0.4 + 120;
 
     return Padding(
-      padding: EdgeInsets.only(top: senderName != null ? 6 : 1, bottom: tail ? 6 : 1),
+      padding: EdgeInsets.only(top: (senderName != null ? 6 : 1) + (reactions.isNotEmpty ? 12 : 0), bottom: tail ? 6 : 1),
       child: Column(
         crossAxisAlignment: me ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
           if (senderName != null && senderName!.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(left: 12, bottom: 2),
               child: Text(senderName!, style: KText.secondary(context, size: 11)),
             ),
+          if (replyTo != null) _ReplyQuote(replyTo: replyTo!, me: me, maxWidth: maxW),
           Stack(
             clipBehavior: Clip.none,
             children: [
               ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.45 + 120),
+                constraints: BoxConstraints(maxWidth: maxW),
                 child: Opacity(
                   opacity: m.isPending ? 0.6 : 1,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                    decoration: BoxDecoration(color: bg, borderRadius: radius),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final md in m.media)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 2),
-                            child: Row(mainAxisSize: MainAxisSize.min, children: [
-                              Icon(md.isImage ? CupertinoIcons.photo : CupertinoIcons.paperclip, color: fg, size: 16),
-                              const SizedBox(width: 6),
-                              Flexible(
-                                child: Text(md.name.isNotEmpty ? md.name : (md.isImage ? 'Photo' : 'Attachment'),
-                                    style: TextStyle(color: fg, fontSize: 13)),
-                              ),
-                            ]),
+                  child: Column(
+                    crossAxisAlignment: me ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final img in images)
+                        Padding(padding: const EdgeInsets.only(bottom: 2), child: _MediaImage(media: img)),
+                      if (text.isNotEmpty || files.isNotEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                          decoration: BoxDecoration(color: bg, borderRadius: radius),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (final f in files)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 2),
+                                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                    Icon(CupertinoIcons.paperclip, color: fg, size: 16),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                        child: Text(f.name.isNotEmpty ? f.name : 'Attachment',
+                                            style: TextStyle(color: fg, fontSize: 13))),
+                                  ]),
+                                ),
+                              if (text.isNotEmpty)
+                                Text(text,
+                                    style: KText.body(context).copyWith(
+                                        color: fg, fontStyle: m.isDeleted ? FontStyle.italic : FontStyle.normal)),
+                            ],
                           ),
-                        if (text.isNotEmpty)
-                          Text(text,
-                              style: KText.body(context).copyWith(
-                                  color: fg, fontStyle: m.isDeleted ? FontStyle.italic : FontStyle.normal)),
-                      ],
-                    ),
+                        ),
+                    ],
                   ),
                 ),
               ),
               if (reactions.isNotEmpty)
                 Positioned(
-                  top: -14,
-                  left: me ? -10 : null,
-                  right: me ? null : -10,
+                  top: -16,
+                  left: me ? -12 : null,
+                  right: me ? null : -12,
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
@@ -234,6 +532,81 @@ class _Bubble extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+class _ReplyQuote extends StatelessWidget {
+  const _ReplyQuote({required this.replyTo, required this.me, required this.maxWidth});
+  final Message replyTo;
+  final bool me;
+  final double maxWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = replyTo.text.isNotEmpty ? replyTo.text : (replyTo.media.isNotEmpty ? 'Attachment' : 'Message');
+    return Container(
+      constraints: BoxConstraints(maxWidth: maxWidth * 0.85),
+      margin: const EdgeInsets.only(bottom: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        border: Border.all(color: KColors.separator.resolveFrom(context), width: 1.2),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Text(text, maxLines: 2, overflow: TextOverflow.ellipsis, style: KText.secondary(context, size: 12)),
+    );
+  }
+}
+
+/// Inline image that downloads (once, cached on disk) and opens a viewer on tap.
+class _MediaImage extends StatelessWidget {
+  const _MediaImage({required this.media});
+  final Media media;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final aspect = media.width > 0 && media.height > 0 ? media.width / media.height : 4 / 3;
+    return FutureBuilder<String?>(
+      future: s.mediaFile(media),
+      builder: (context, snap) {
+        final path = snap.data;
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: SizedBox(
+            width: 260,
+            child: AspectRatio(
+              aspectRatio: aspect.clamp(0.4, 2.5),
+              child: path == null
+                  ? Container(
+                      color: KColors.incomingBubble.resolveFrom(context),
+                      alignment: Alignment.center,
+                      child: snap.connectionState == ConnectionState.done
+                          ? Icon(CupertinoIcons.exclamationmark_triangle, color: KColors.secondaryText.resolveFrom(context))
+                          : const CupertinoActivityIndicator(),
+                    )
+                  : GestureDetector(
+                      onTap: () => _openViewer(context, path),
+                      child: Image.file(File(path), fit: BoxFit.cover, cacheWidth: 520),
+                    ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _openViewer(BuildContext context, String path) {
+    Navigator.of(context).push(PageRouteBuilder<void>(
+      opaque: false,
+      barrierDismissible: true,
+      pageBuilder: (ctx, _, _) => GestureDetector(
+        onTap: () => Navigator.pop(ctx),
+        child: Container(
+          color: const Color(0xEE000000),
+          child: InteractiveViewer(child: Center(child: Image.file(File(path)))),
+        ),
+      ),
+    ));
   }
 }
 
@@ -351,21 +724,11 @@ class _ComposerState extends State<_Composer> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
   }
 
-  @override
-  void didUpdateWidget(covariant _Composer old) {
-    super.didUpdateWidget(old);
-    if (old.convId != widget.convId) {
-      _stopTyping(old.convId);
-      _ctrl.clear();
-      _focus.requestFocus();
-    }
-  }
-
   void _onChanged() {
     setState(() {}); // toggles send button
     if (!widget.rcs) return; // typing indicators are RCS-only
     if (_ctrl.text.isEmpty) {
-      _stopTyping(widget.convId);
+      _stopTyping();
       return;
     }
     if (!_typingSent) {
@@ -373,14 +736,14 @@ class _ComposerState extends State<_Composer> {
       AppScope.read(context).setTyping(widget.convId, true);
     }
     _typingTimer?.cancel();
-    _typingTimer = Timer(const Duration(seconds: 4), () => _stopTyping(widget.convId));
+    _typingTimer = Timer(const Duration(seconds: 4), _stopTyping);
   }
 
-  void _stopTyping(String convId) {
+  void _stopTyping() {
     _typingTimer?.cancel();
     if (_typingSent) {
       _typingSent = false;
-      AppScope.read(context).setTyping(convId, false);
+      AppScope.read(context).setTyping(widget.convId, false);
     }
   }
 
@@ -388,8 +751,17 @@ class _ComposerState extends State<_Composer> {
     final text = _ctrl.text;
     if (text.trim().isEmpty) return;
     _ctrl.clear();
-    _stopTyping(widget.convId);
+    _stopTyping();
     AppScope.read(context).sendText(widget.convId, text);
+  }
+
+  Future<void> _attach() async {
+    final s = AppScope.read(context);
+    final file = await openFile(acceptedTypeGroups: const [
+      XTypeGroup(label: 'Images & video', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'mp4', 'mov']),
+      XTypeGroup(label: 'All files'),
+    ]);
+    if (file != null) await s.sendFile(widget.convId, file.path);
   }
 
   @override
@@ -402,56 +774,103 @@ class _ComposerState extends State<_Composer> {
 
   @override
   Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final reply = s.replyTo(widget.convId);
     final accent = widget.rcs ? KColors.rcsBlue : KColors.smsGreen;
     final canSend = _ctrl.text.trim().isNotEmpty && !widget.readOnly;
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Expanded(
-            child: Focus(
-              onKeyEvent: (node, event) {
-                // Enter sends; Shift+Enter inserts a newline.
-                if (event is KeyDownEvent &&
-                    (event.logicalKey == LogicalKeyboardKey.enter ||
-                        event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
-                    !HardwareKeyboard.instance.isShiftPressed) {
-                  _send();
-                  return KeyEventResult.handled;
-                }
-                return KeyEventResult.ignored;
-              },
-              child: CupertinoTextField(
-                controller: _ctrl,
-                focusNode: _focus,
-                enabled: !widget.readOnly,
-                minLines: 1,
-                maxLines: 6,
-                placeholder: widget.readOnly ? 'Can’t reply to this conversation' : (widget.rcs ? 'RCS Message' : 'Text Message'),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                style: KText.body(context),
-                decoration: BoxDecoration(
-                  color: KColors.composerFill.resolveFrom(context),
-                  border: Border.all(color: KColors.separator.resolveFrom(context)),
-                  borderRadius: BorderRadius.circular(18),
+          if (reply != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 6, left: 40),
+              padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+              decoration: BoxDecoration(
+                color: KColors.incomingBubble.resolveFrom(context),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Icon(CupertinoIcons.reply, size: 14, color: KColors.secondaryText.resolveFrom(context)),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(reply.text.isNotEmpty ? reply.text : 'Attachment',
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: KText.secondary(context)),
+                  ),
+                  GestureDetector(
+                    onTap: () => s.setReplyTo(widget.convId, null),
+                    child: Icon(CupertinoIcons.xmark_circle_fill,
+                        size: 18, color: KColors.secondaryText.resolveFrom(context)),
+                  ),
+                ],
+              ),
+            ),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              GestureDetector(
+                onTap: widget.readOnly ? null : _attach,
+                child: Container(
+                  width: 32,
+                  height: 32,
+                  margin: const EdgeInsets.only(right: 8),
+                  decoration: BoxDecoration(color: KColors.incomingBubble.resolveFrom(context), shape: BoxShape.circle),
+                  child: Icon(CupertinoIcons.plus, size: 18, color: KColors.secondaryText.resolveFrom(context)),
                 ),
               ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          GestureDetector(
-            onTap: canSend ? _send : null,
-            child: AnimatedOpacity(
-              duration: const Duration(milliseconds: 120),
-              opacity: canSend ? 1 : 0.35,
-              child: Container(
-                width: 32,
-                height: 32,
-                decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
-                child: const Icon(CupertinoIcons.arrow_up, color: Color(0xFFFFFFFF), size: 20),
+              Expanded(
+                child: Focus(
+                  onKeyEvent: (node, event) {
+                    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+                    // Enter sends; Shift+Enter inserts a newline; Esc cancels a reply.
+                    if ((event.logicalKey == LogicalKeyboardKey.enter ||
+                            event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+                        !HardwareKeyboard.instance.isShiftPressed) {
+                      _send();
+                      return KeyEventResult.handled;
+                    }
+                    if (event.logicalKey == LogicalKeyboardKey.escape && reply != null) {
+                      s.setReplyTo(widget.convId, null);
+                      return KeyEventResult.handled;
+                    }
+                    return KeyEventResult.ignored;
+                  },
+                  child: CupertinoTextField(
+                    controller: _ctrl,
+                    focusNode: _focus,
+                    enabled: !widget.readOnly,
+                    minLines: 1,
+                    maxLines: 6,
+                    placeholder: widget.readOnly
+                        ? 'Can’t reply to this conversation'
+                        : (widget.rcs ? 'RCS Message' : 'Text Message'),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    style: KText.body(context),
+                    decoration: BoxDecoration(
+                      color: KColors.composerFill.resolveFrom(context),
+                      border: Border.all(color: KColors.separator.resolveFrom(context)),
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: canSend ? _send : null,
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 120),
+                  opacity: canSend ? 1 : 0.35,
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+                    child: const Icon(CupertinoIcons.arrow_up, color: Color(0xFFFFFFFF), size: 20),
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

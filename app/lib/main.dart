@@ -1,4 +1,5 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/services.dart';
 
 import 'core_bridge/kcore.dart';
 import 'data/db.dart';
@@ -15,7 +16,8 @@ Future<void> main() async {
   final core = Kcore.instance;
   final init = await core.init(logLevel: 'debug');
   final db = LocalDb.open(init['dataDir'] as String);
-  final state = AppState(core, db, hasSession: init['hasSession'] as bool? ?? false);
+  final state = AppState(core, db,
+      hasSession: init['hasSession'] as bool? ?? false, dataDir: init['dataDir'] as String);
   runApp(AppScope(state: state, child: const KMessageApp()));
   state.connect();
 }
@@ -86,6 +88,29 @@ class _SplitView extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     final selected = s.selectedId;
+    void step(int dir) {
+      final order = s.navigationOrder;
+      if (order.isEmpty) return;
+      final i = selected == null ? -1 : order.indexOf(selected);
+      s.select(order[(i + dir).clamp(0, order.length - 1)]);
+    }
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.arrowDown, alt: true): () => step(1),
+        const SingleActivator(LogicalKeyboardKey.arrowUp, alt: true): () => step(-1),
+        const SingleActivator(LogicalKeyboardKey.keyP, control: true, shift: true): () {
+          if (selected != null) s.togglePin(selected);
+        },
+        const SingleActivator(LogicalKeyboardKey.keyU, control: true, shift: true): () {
+          if (selected != null) s.toggleRead(selected);
+        },
+      },
+      child: Focus(autofocus: true, child: _splitRow(context, s, selected)),
+    );
+  }
+
+  Widget _splitRow(BuildContext context, AppState s, String? selected) {
     return Row(
       children: [
         Container(

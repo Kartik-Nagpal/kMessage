@@ -12,12 +12,13 @@ import (
 // absorbed here.
 
 type Participant struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Number   string `json:"number,omitempty"`
-	IsMe     bool   `json:"isMe,omitempty"`
-	Color    string `json:"color,omitempty"`
-	FullName string `json:"fullName,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Number    string `json:"number,omitempty"`
+	IsMe      bool   `json:"isMe,omitempty"`
+	Color     string `json:"color,omitempty"`
+	FullName  string `json:"fullName,omitempty"`
+	IsVisible bool   `json:"isVisible,omitempty"`
 }
 
 type Conversation struct {
@@ -28,6 +29,7 @@ type Conversation struct {
 	Unread         bool          `json:"unread"`
 	Pinned         bool          `json:"pinned"` // Google-side pin (read-only); seeds local pins
 	Archived       bool          `json:"archived"`
+	Deleted        bool          `json:"deleted,omitempty"`
 	ReadOnly       bool          `json:"readOnly,omitempty"`
 	LastMessageAt  time.Time     `json:"lastMessageAt"`
 	LastMessageID  string        `json:"lastMessageId,omitempty"`
@@ -101,6 +103,7 @@ func convertConversation(c *gmproto.Conversation) *Conversation {
 		Unread:         c.GetUnread(),
 		Pinned:         c.GetPinned(),
 		Archived:       c.GetStatus() == gmproto.ConversationStatus_ARCHIVED,
+		Deleted:        c.GetStatus() == gmproto.ConversationStatus_DELETED,
 		ReadOnly:       c.GetReadOnly(),
 		LastMessageAt:  time.UnixMicro(c.GetLastMessageTimestamp()),
 		LastMessageID:  c.GetLatestMessageID(),
@@ -114,12 +117,13 @@ func convertConversation(c *gmproto.Conversation) *Conversation {
 	}
 	for _, p := range c.GetParticipants() {
 		out.Participants = append(out.Participants, Participant{
-			ID:       p.GetID().GetParticipantID(),
-			Name:     p.GetFirstName(),
-			FullName: p.GetFullName(),
-			Number:   p.GetID().GetNumber(),
-			IsMe:     p.GetIsMe(),
-			Color:    p.GetAvatarHexColor(),
+			ID:        p.GetID().GetParticipantID(),
+			Name:      p.GetFirstName(),
+			FullName:  p.GetFullName(),
+			Number:    p.GetID().GetNumber(),
+			IsMe:      p.GetIsMe(),
+			Color:     p.GetAvatarHexColor(),
+			IsVisible: p.GetIsVisible(),
 		})
 	}
 	return out

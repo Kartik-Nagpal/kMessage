@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -52,17 +53,193 @@ class Thread {
 }
 
 class AppState extends ChangeNotifier {
-  AppState(this.core, this.db, {required this.hasSession}) {
+  AppState(this.core, this.db, {required this.hasSession, required this.dataDir}) {
     _sub = core.events.listen(_onEvent);
     final cached = db.conversations();
     for (final c in cached) {
       _convs[c.id] = c;
     }
+    _pins.addAll(_loadList('pins'));
+    _localUnread.addAll(_loadList('local_unread'));
+    _muted.addAll(_loadList('muted'));
   }
 
   final Kcore core;
   final LocalDb db;
+  final String dataDir;
   late final StreamSubscription<Map<String, dynamic>> _sub;
+
+  // ------------------------------------------------- local-only state (Phase 2)
+  // Google's protocol can't set pins or mark unread, so these live locally.
+
+  static const maxPins = 9; // same limit as iMessage
+  final List<String> _pins = [];
+  final Set<String> _localUnread = {};
+  final Set<String> _muted = {}; // the protocol can mute but doesn't report mute state
+  final Map<String, Message> _replyTo = {}; // convId -> message being replied to
+  final Map<String, Future<String?>> _mediaFiles = {};
+
+  List<String> _loadList(String key) {
+    final raw = db.getKv(key);
+    if (raw == null) return const [];
+    return [for (final v in jsonDecode(raw) as List) v as String];
+  }
+
+  void _saveList(String key, Iterable<String> v) => db.setKv(key, jsonEncode(v.toList()));
+
+  List<Conversation> get pinnedConversations =>
+      [for (final id in _pins) if (_convs[id] case final c? when !c.deleted) c];
+
+  bool isPinned(String id) => _pins.contains(id);
+  bool isMuted(String id) => _muted.contains(id);
+  bool isUnread(Conversation c) => c.unread || _localUnread.contains(c.id);
+  Message? replyTo(String convId) => _replyTo[convId];
+
+  void togglePin(String id) {
+    if (!_pins.remove(id)) {
+      if (_pins.length >= maxPins) {
+        _error('You can pin up to $maxPins conversations');
+        return;
+      }
+      _pins.add(id);
+    }
+    _saveList('pins', _pins);
+    notifyListeners();
+  }
+
+  void movePin(String id, int toIndex) {
+    if (!_pins.remove(id)) return;
+    _pins.insert(toIndex.clamp(0, _pins.length), id);
+    _saveList('pins', _pins);
+    notifyListeners();
+  }
+
+  /// iMessage's swipe-right: toggles read/unread. "Unread" is local-only.
+  void toggleRead(String id) {
+    final c = _convs[id];
+    if (c == null) return;
+    if (isUnread(c)) {
+      _localUnread.remove(id);
+      _saveList('local_unread', _localUnread);
+      if (c.unread) {
+        final t = _threads[id];
+        final msgId = (t != null && t.messages.isNotEmpty) ? t.messages.first.id : c.lastMessageId;
+        if (msgId.isNotEmpty) {
+          core.call('markRead', {'convId': id, 'msgId': msgId}).catchError((Object e) {
+            _error(e);
+            return null;
+          });
+        }
+        _convs[id] = Conversation({...c.json, 'unread': false});
+      }
+    } else {
+      _localUnread.add(id);
+      _saveList('local_unread', _localUnread);
+    }
+    notifyListeners();
+  }
+
+  Future<void> toggleMute(String id) async {
+    final mute = !_muted.contains(id);
+    try {
+      await core.call('setMuted', {'convId': id, 'muted': mute});
+      mute ? _muted.add(id) : _muted.remove(id);
+      _saveList('muted', _muted);
+      notifyListeners();
+    } on KcoreException catch (e) {
+      _error(e);
+    }
+  }
+
+  Future<void> deleteConversation(String id) async {
+    try {
+      await core.call('deleteConversation', {'convId': id});
+      final c = _convs[id];
+      if (c != null) _convs[id] = Conversation({...c.json, 'deleted': true});
+      if (_pins.remove(id)) _saveList('pins', _pins);
+      if (selectedId == id) selectedId = null;
+      notifyListeners();
+    } on KcoreException catch (e) {
+      _error(e);
+    }
+  }
+
+  void setReplyTo(String convId, Message? m) {
+    m == null ? _replyTo.remove(convId) : _replyTo[convId] = m;
+    notifyListeners();
+  }
+
+  /// My participant id in a conversation (to know which reactions are mine).
+  String myParticipantId(String convId) {
+    final c = _convs[convId];
+    if (c == null) return '';
+    for (final p in c.participants) {
+      if (p.isMe) return p.id;
+    }
+    return c.json['outgoingId'] as String? ?? '';
+  }
+
+  /// Tapback: toggles my reaction with this emoji (replaces a different one).
+  Future<void> react(Message m, String emoji) async {
+    final me = myParticipantId(m.conversationId);
+    final mine = m.reactions.where((r) => r.participantIds.contains(me)).map((r) => r.emoji).toSet();
+    final remove = mine.contains(emoji);
+    // Optimistic update.
+    final reactions = [
+      for (final r in m.reactions)
+        if (!r.participantIds.contains(me))
+          {'emoji': r.emoji, 'participantIds': r.participantIds}
+        else if (r.participantIds.length > 1)
+          {'emoji': r.emoji, 'participantIds': [...r.participantIds]..remove(me)},
+      if (!remove) {'emoji': emoji, 'participantIds': [me]},
+    ];
+    _threads[m.conversationId]?.upsert(Message({...m.json, 'reactions': reactions}));
+    notifyListeners();
+    try {
+      await core.call('react', {'convId': m.conversationId, 'msgId': m.id, 'emoji': emoji, 'remove': remove});
+    } on KcoreException catch (e) {
+      _threads[m.conversationId]?.upsert(m); // roll back
+      _error(e);
+    }
+  }
+
+  Future<void> deleteMessage(Message m) async {
+    try {
+      await core.call('deleteMessage', {'msgId': m.id});
+      _threads[m.conversationId]?.messages.removeWhere((x) => x.id == m.id);
+      notifyListeners();
+    } on KcoreException catch (e) {
+      _error(e);
+    }
+  }
+
+  Future<void> sendFile(String convId, String path) async {
+    try {
+      await core.call('sendFile', {'convId': convId, 'path': path, 'replyToId': _replyTo.remove(convId)?.id ?? ''});
+      notifyListeners();
+    } on KcoreException catch (e) {
+      _error(e);
+    }
+  }
+
+  /// Downloads (once) and returns a local path for a media attachment.
+  Future<String?> mediaFile(Media media) {
+    if (media.id.isEmpty) return Future.value(null);
+    return _mediaFiles.putIfAbsent(media.id, () async {
+      final ext = media.mimeType.split('/').last.split(';').first.replaceAll(RegExp(r'[^a-z0-9]'), '');
+      final safeId = media.id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+      final path = '$dataDir/media/$safeId.${ext.isEmpty ? 'bin' : ext}';
+      if (File(path).existsSync()) return path;
+      try {
+        await core.call('downloadMedia', {'media': media.json, 'path': path});
+        return path;
+      } on KcoreException catch (e) {
+        _mediaFiles.remove(media.id); // allow retry
+        debugPrint('media download failed: $e');
+        return null;
+      }
+    });
+  }
 
   bool hasSession;
   ConnState conn = ConnState.disconnected;
@@ -75,11 +252,15 @@ class AppState extends ChangeNotifier {
   final Map<String, DateTime> _typing = {}; // convId -> typing expiry
   String? selectedId;
 
+  /// Main list: everything not archived, deleted, or pinned (pins show in the grid).
   List<Conversation> get conversations {
-    final list = _convs.values.where((c) => !c.archived).toList()
+    final list = _convs.values.where((c) => !c.archived && !c.deleted && !_pins.contains(c.id)).toList()
       ..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
     return list;
   }
+
+  /// Pinned + unpinned in on-screen order (for keyboard navigation).
+  List<String> get navigationOrder => [for (final c in pinnedConversations) c.id, for (final c in conversations) c.id];
 
   Conversation? conversation(String id) => _convs[id];
   Thread? thread(String id) => _threads[id];
@@ -116,10 +297,21 @@ class AppState extends ChangeNotifier {
         _convs[c.id] = c;
       }
       db.upsertConversations(convs);
+      _seedPinsOnce(convs);
       notifyListeners();
     } on KcoreException catch (e) {
       _error(e);
     }
+  }
+
+  /// First sync only: start local pins from the chats pinned in Google Messages.
+  void _seedPinsOnce(List<Conversation> convs) {
+    if (db.getKv('pins_seeded') != null) return;
+    db.setKv('pins_seeded', '1');
+    for (final c in convs) {
+      if (c.pinned && !_pins.contains(c.id) && _pins.length < maxPins) _pins.add(c.id);
+    }
+    _saveList('pins', _pins);
   }
 
   Future<void> pair(String cookiesJson) async {
@@ -154,6 +346,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> select(String convId) async {
     selectedId = convId;
+    if (_localUnread.remove(convId)) _saveList('local_unread', _localUnread);
     final t = _threads.putIfAbsent(convId, () {
       final t = Thread(convId);
       db.messages(convId).forEach(t.upsert); // instant from cache
@@ -230,7 +423,9 @@ class AppState extends ChangeNotifier {
     t.upsert(Message.pending(tmpId: localId, convId: convId, text: text));
     notifyListeners();
     try {
-      final res = await core.call('sendText', {'convId': convId, 'text': text}) as Map<String, dynamic>;
+      final reply = _replyTo.remove(convId);
+      final res = await core.call('sendText', {'convId': convId, 'text': text, 'replyToId': reply?.id ?? ''})
+          as Map<String, dynamic>;
       final tmpId = res['tmpId'] as String;
       final i = t.messages.indexWhere((m) => m.id == localId);
       if (i >= 0) t.messages[i] = Message.pending(tmpId: tmpId, convId: convId, text: text);
@@ -259,6 +454,7 @@ class AppState extends ChangeNotifier {
       case 'conversation':
         final c = Conversation(e['conversation'] as Map<String, dynamic>);
         _convs[c.id] = c;
+        if (c.deleted && _pins.remove(c.id)) _saveList('pins', _pins);
         db.upsertConversations([c]);
       case 'message':
         _onMessage(Message(e['message'] as Map<String, dynamic>));

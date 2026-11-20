@@ -296,6 +296,31 @@ func (c *Core) SetMuted(ctx context.Context, convID string, muted bool) error {
 	}, gmproto.ConversationActionStatus_UNKNOWN_ACTION_STATUS)
 }
 
+// DeleteConversation deletes a whole conversation on the phone. For 1:1 chats
+// the phone expects the other participant's number (as the bridge does).
+func (c *Core) DeleteConversation(ctx context.Context, convID string) error {
+	cli, err := c.client()
+	if err != nil {
+		return err
+	}
+	phone := ""
+	if conv, err := c.conversation(ctx, convID); err == nil && !conv.IsGroup {
+		for _, p := range conv.Participants {
+			if p.IsVisible && !p.IsMe && p.Number != "" {
+				phone = p.Number
+				break
+			}
+		}
+	}
+	if err := cli.DeleteConversation(ctx, convID, phone); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	delete(c.convs, convID)
+	c.mu.Unlock()
+	return nil
+}
+
 // DownloadMedia fetches and decrypts a media attachment.
 func (c *Core) DownloadMedia(ctx context.Context, m Media, w io.Writer) error {
 	cli, err := c.client()

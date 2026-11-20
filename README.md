@@ -34,6 +34,26 @@ The app uses the same data dir as kcli (`~/.local/share/kmessage`), so it reuses
 Set `KMESSAGE_DATA_DIR=/some/dir` to run with a separate (unpaired) state.
 Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 
+### Controls (Phase 2)
+
+| Where | Gesture (touch / mouse drag / two-finger trackpad) | Action |
+|---|---|---|
+| Chat row | swipe left | Delete (red) · Hide Alerts (purple); full swipe deletes |
+| Chat row | swipe right | Read / Unread (blue); full swipe toggles |
+| Chat row or pin | right-click | Pin/Unpin · Mark Read/Unread · Hide Alerts · Delete |
+| Pin | long-press and drag onto another pin | reorder |
+| Message | swipe right | reply |
+| Thread | swipe left | reveal timestamps |
+| Message | double-click, or hover → 🙂 | tapback (❤️ 👍 👎 😂 😮 🤔) |
+| Message | right-click / long-press | tapbacks · Reply · Copy · Delete for Me |
+| Composer | `+` | attach a file |
+
+Keyboard: `Enter` send · `Shift+Enter` newline · `Esc` cancel reply · `Alt+↑/↓` previous/next chat ·
+`Ctrl+Shift+P` pin/unpin · `Ctrl+Shift+U` toggle unread.
+
+Pins, "unread", and mute state are **local to kMessage**: the protocol can't set pins or mark
+unread, and it doesn't report mute state. On first sync, pins start from your Google Messages pins.
+
 ## Phase 0 runbook
 
 ### 1. Phone setup
@@ -73,3 +93,10 @@ Add `-loglevel debug` before the command to see libgm internals, or `-json` for 
 - [ ] 24–48 h `tail` soak: session survives token refreshes (`session saved` lines); no `reauth_required`
 - [ ] Open messages.google.com during the soak; kcli reclaims the session (`browser_inactive` → `connected`)
 - [ ] RSS baseline (printed by `tail` every 10 min)
+
+## Known issues (postponed)
+
+- **Discoloration around the contact info header** in the conversation view: the header strip
+  (avatar and name above the messages) is drawn in a different shade from the message area,
+  so it looks like a mismatched band. Likely `_Header` in `app/lib/ui/conversation_view.dart`
+  using `KColors.sidebar` instead of a translucent/blurred bar like iMessage's. Postponed to UI polish.

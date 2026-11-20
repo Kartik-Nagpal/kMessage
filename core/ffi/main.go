@@ -260,6 +260,11 @@ func dispatch(method string, raw json.RawMessage) (any, error) {
 		defer cancel()
 		return nil, core.DeleteMessage(ctx, p.MsgID)
 
+	case "deleteConversation":
+		ctx, cancel := callCtx(30 * time.Second)
+		defer cancel()
+		return nil, core.DeleteConversation(ctx, p.ConvID)
+
 	case "setArchived":
 		ctx, cancel := callCtx(30 * time.Second)
 		defer cancel()
