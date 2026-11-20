@@ -581,7 +581,8 @@ class AppState extends ChangeNotifier {
             (digits.length >= 3 && p.number.replaceAll(RegExp(r'\D'), '').contains(digits)));
     final convs = _convs.values.where((c) => !c.deleted && matches(c)).toList()
       ..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
-    final hits = db.searchMessages(q).where((h) => !(_convs[h.message.conversationId]?.deleted ?? false)).toList();
+    // One character matches nearly everything; wait for a second.
+    final hits = (q.length < 2 ? const <SearchHit>[] : db.searchMessages(q)).where((h) => !(_convs[h.message.conversationId]?.deleted ?? false)).toList();
     _searchKey = q;
     _searchWrites = db.messageWrites;
     return _searchResults = SearchResults(convs.take(20).toList(), hits);

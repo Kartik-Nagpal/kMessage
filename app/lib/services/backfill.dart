@@ -55,6 +55,7 @@ class BackfillWorker extends ChangeNotifier {
   bool get running => _running;
   bool _running = false;
   bool _stop = false;
+  bool _restart = false;
 
   /// Progress for the settings page.
   int chatsTotal = 0;
@@ -70,7 +71,10 @@ class BackfillWorker extends ChangeNotifier {
 
   /// Starts a run unless one is already going. Completes when it ends.
   Future<void> start() async {
-    if (_running) return;
+    if (_running) {
+      if (_stop) _restart = true; // toggled off then on before the run exited
+      return;
+    }
     _running = true;
     _stop = false;
     _pages = 0;
@@ -92,12 +96,17 @@ class BackfillWorker extends ChangeNotifier {
       _log('run end: pages=$_pages messages=$_fetched secs=${_clock.elapsed.inSeconds} '
           'chats=$chatsDone/$chatsTotal stored=$messagesStored');
       notifyListeners();
+      if (_restart) {
+        _restart = false;
+        unawaited(start());
+      }
     }
   }
 
   /// Stops after the in-flight request.
   void stop() {
     _stop = true;
+    _restart = false;
   }
 
   Future<void> _run() async {
@@ -115,14 +124,14 @@ class BackfillWorker extends ChangeNotifier {
     phase = 'catching up';
     for (final c in convs) {
       final r = rows[c.id];
-      if (r != null && c.lastMessageAt.microsecondsSinceEpoch > r.headTs) await _perChat(() => _catchUpHead(r));
+      if (r != null && c.lastMessageAt.microsecondsSinceEpoch > r.headTs) await _perChat(() => _catchUpHead(r, c));
     }
 
     phase = 'recent history';
     for (final c in convs) {
       if (rows[c.id] == null) {
         final r = rows[c.id] = BackfillRow(convId: c.id);
-        await _perChat(() => _pageTail(r, maxPages: shallowPages));
+        await _perChat(() => _pageTail(r, maxPages: shallowPages, conv: c));
         _refreshCounts(convs, rows);
       }
     }
@@ -164,28 +173,33 @@ class BackfillWorker extends ChangeNotifier {
 
   /// Pages older messages from the saved tail cursor (or the newest message
   /// for a chat we haven't touched) until done or [maxPages].
-  Future<void> _pageTail(BackfillRow r, {int? maxPages}) async {
+  Future<void> _pageTail(BackfillRow r, {int? maxPages, Conversation? conv}) async {
     var pages = 0;
     while (!r.done && (maxPages == null || pages < maxPages)) {
+      final first = r.tailCursor == null;
       final page = await _fetch(r.convId, r.tailCursor);
-      if (r.headTs == 0 && page.messages.isNotEmpty) r.headTs = _newest(page.messages);
+      // The conversation's timestamp can be later than its newest message
+      // (reactions, status changes, empty chats); counting it as seen keeps
+      // the head catch-up from refetching the chat on every run.
+      if (first) r.headTs = _max(_newest(page.messages), conv?.lastMessageAt.microsecondsSinceEpoch ?? 0);
       r.fetched += page.messages.length;
       r.total = page.total > 0 ? page.total : r.total;
       r.tailCursor = page.next;
       r.done = page.next == null;
       db.saveBackfill(r);
       pages++;
+      if (r.done) _log('chat complete: fetched=${r.fetched} total=${r.total}');
     }
   }
 
   /// Pages from the newest message down to the last one we saw at the head.
-  Future<void> _catchUpHead(BackfillRow r) async {
+  Future<void> _catchUpHead(BackfillRow r, Conversation conv) async {
     Map<String, dynamic>? cursor;
-    var newest = r.headTs;
+    var newest = _max(r.headTs, conv.lastMessageAt.microsecondsSinceEpoch);
     while (true) {
       final page = await _fetch(r.convId, cursor);
       if (page.messages.isEmpty) break;
-      newest = newest > _newest(page.messages) ? newest : _newest(page.messages);
+      newest = _max(newest, _newest(page.messages));
       final oldest = page.messages.map((m) => m.timestamp.microsecondsSinceEpoch).reduce((a, b) => a < b ? a : b);
       if (oldest <= r.headTs || page.next == null) break;
       cursor = page.next;
@@ -194,8 +208,8 @@ class BackfillWorker extends ChangeNotifier {
     db.saveBackfill(r);
   }
 
-  int _newest(List<Message> msgs) =>
-      msgs.map((m) => m.timestamp.microsecondsSinceEpoch).reduce((a, b) => a > b ? a : b);
+  int _newest(List<Message> msgs) => msgs.fold(0, (a, m) => _max(a, m.timestamp.microsecondsSinceEpoch));
+  static int _max(int a, int b) => a > b ? a : b;
 
   Future<_Page> _fetch(String convId, Map<String, dynamic>? cursor) async {
     final t = Stopwatch()..start();

@@ -176,6 +176,7 @@ class SearchResultsSlivers {
               title: c?.name ?? 'Unknown chat',
               trailing: shortTime(h.message.timestamp),
               subtitle: _Snippet(h.snippet, fromMe: h.message.fromMe),
+              selectable: false,
               onTap: () => s.openMessage(h.message.conversationId, h.message.id, h.message.timestamp),
             );
           },
@@ -210,7 +211,14 @@ class SearchResultsSlivers {
 
 class _ResultRow extends StatelessWidget {
   const _ResultRow(
-      {super.key, required this.conv, required this.title, required this.subtitle, required this.onTap, this.trailing});
+      {super.key,
+      required this.conv,
+      required this.title,
+      required this.subtitle,
+      required this.onTap,
+      this.trailing,
+      this.selectable = true});
+  final bool selectable;
   final Conversation? conv;
   final String title;
   final Widget subtitle;
@@ -220,7 +228,7 @@ class _ResultRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
-    final selected = conv != null && s.selectedId == conv!.id;
+    final selected = selectable && conv != null && s.selectedId == conv!.id;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: onTap,

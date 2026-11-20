@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -9,6 +10,7 @@ import 'package:kmessage/services/backfill.dart';
 import 'package:kmessage/state/app_state.dart';
 import 'package:kmessage/ui/app_scope.dart';
 import 'package:kmessage/ui/chat_list.dart';
+import 'package:kmessage/ui/conversation_view.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 
@@ -34,6 +36,10 @@ Map<String, dynamic> convJson(String id, int lastN) => {
 class FakePhone extends Kcore {
   FakePhone(this.history) : super.forTesting();
   final Map<String, List<Map<String, dynamic>>> history;
+
+  /// Extra minutes added to a chat's lastMessageAt beyond its newest message
+  /// (the phone bumps it for reactions/status changes).
+  final Map<String, int> convSkew = {};
   int fetches = 0;
   void Function()? onFetch;
 
@@ -43,7 +49,9 @@ class FakePhone extends Kcore {
       case 'listConversationsPage':
         if (params['folder'] != 'inbox') return {'conversations': []};
         return {
-          'conversations': [for (final e in history.entries) convJson(e.key, e.value.length - 1)],
+          'conversations': [
+            for (final e in history.entries) convJson(e.key, e.value.length - 1 + (convSkew[e.key] ?? 0))
+          ],
         };
       case 'fetchMessages':
         fetches++;
@@ -155,6 +163,36 @@ void main() {
       expect(db.searchMessages('late news').length, 70);
       expect(phone.fetches - before, 2, reason: 'only the new head pages are fetched');
       expect(db.backfillRow('small')!.headTs, _t0.add(const Duration(minutes: 99)).microsecondsSinceEpoch);
+
+      // Nothing new: a rerun makes no fetches at all.
+      final idle = phone.fetches;
+      await worker().start();
+      expect(phone.fetches, idle);
+    });
+
+    test('a chat timestamp newer than its last message does not refetch every run', () async {
+      final phone = FakePhone({'c': [for (var i = 0; i < 10; i++) msgJson('c', i)]})..convSkew['c'] = 5;
+      BackfillWorker worker() => BackfillWorker(
+          core: phone, db: db, isConnected: () => true, onConversations: (_) {}, delay: Duration.zero);
+      await worker().start();
+      final after = phone.fetches;
+      await worker().start();
+      await worker().start();
+      expect(phone.fetches, after);
+    });
+
+    test('toggling off then on while a run is stopping starts a new run', () async {
+      final phone = FakePhone({'c': [for (var i = 0; i < 200; i++) msgJson('c', i)]});
+      final w = BackfillWorker(
+          core: phone, db: db, isConnected: () => true, onConversations: (_) {}, delay: Duration.zero, shallowPages: 1);
+      final run = w.start();
+      w.stop();
+      unawaited(w.start()); // re-enabled before the first run noticed the stop
+      await run;
+      while (w.running) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(db.backfillRow('c')!.done, isTrue);
     });
 
     test('waits while disconnected and retries failures quietly', () async {
@@ -201,6 +239,40 @@ void main() {
       expect(t.messages.any((m) => m.id == 'x-m42'), isTrue);
       expect(t.messages.length, greaterThanOrEqualTo(458), reason: 'everything newer plus some older');
       expect(s.highlightMessageId, 'x-m42');
+      s.dispose();
+    });
+
+    testWidgets('opening an old hit scrolls the conversation view to it', (t) async {
+      db.upsertConversations([Conversation({...convJson('x', 399), 'isRcs': true})]);
+      db.upsertMessages([
+        for (var i = 0; i < 400; i++) Message(msgJson('x', i, text: i == 20 ? 'needle in the haystack' : 'filler $i'))
+      ]);
+      final s = AppState(FakePhone({'x': []}), db, hasSession: false, dataDir: dir.path);
+      t.view.physicalSize = const Size(800, 700);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(AppScope(
+        state: s,
+        child: CupertinoApp(
+          home: CupertinoPageScaffold(
+            child: ListenableBuilder(
+              listenable: s,
+              builder: (_, _) => s.selectedId == null
+                  ? const SizedBox()
+                  : ConversationView(key: ValueKey(s.selectedId), convId: s.selectedId!),
+            ),
+          ),
+        ),
+      ));
+      final hit = s.search('needle').messages.single.message;
+      await s.openMessage('x', hit.id, hit.timestamp);
+      await t.pump();
+      await t.pump();
+      await t.pump();
+      expect(find.text('needle in the haystack'), findsOneWidget);
+      expect(find.text('filler 399'), findsNothing, reason: 'scrolled away from the newest message');
+      await t.pump(const Duration(seconds: 4)); // highlight timer
+      expect(s.highlightMessageId, isNull);
       s.dispose();
     });
 
