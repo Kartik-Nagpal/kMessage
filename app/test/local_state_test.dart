@@ -101,5 +101,30 @@ void main() {
       expect(s.isPinned('4'), isTrue);
       expect(state().isPinned('4'), isTrue); // persisted across restart
     });
+  
+    test('unpinning a Google-pinned chat sticks across syncs and restarts', () {
+      db.upsertConversations([conv('1', pinned: true)]); // cached as Google-pinned
+      final s = state();
+      s.mergeGooglePins([conv('1', pinned: true)]);
+      expect(s.isPinned('1'), isTrue);
+      s.togglePin('1'); // unpin in kMessage
+      s.mergeGooglePins([conv('1', pinned: true)]); // live event: Google still says pinned
+      expect(s.isPinned('1'), isFalse);
+      final restarted = state();
+      restarted.mergeGooglePins([conv('1', pinned: true)]);
+      expect(restarted.isPinned('1'), isFalse);
+      // Once Google also reports it unpinned, the override clears, so a later
+      // re-pin on the phone shows up again.
+      restarted.mergeGooglePins([conv('1')]);
+      restarted.mergeGooglePins([conv('1', pinned: true)]);
+      expect(restarted.isPinned('1'), isTrue);
+    });
+
+    test('migration: pre-sync local pins are kept as kMessage-only', () {
+      db.setKv('pins', '["2","3"]'); // Phase 2 data, no local_pins key yet
+      final s = state();
+      s.mergeGooglePins([conv('2'), conv('3')]);
+      expect([for (final c in s.pinnedConversations) c.id], ['2', '3']);
+    });
   });
 }

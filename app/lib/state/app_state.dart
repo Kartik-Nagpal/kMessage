@@ -62,7 +62,15 @@ class AppState extends ChangeNotifier {
       _convs[c.id] = c;
     }
     _pins.addAll(_loadList('pins'));
-    _localOnlyPins.addAll(_loadList('local_pins'));
+    if (db.getKv('local_pins') == null) {
+      // Migration: pins made before Google sync existed are kMessage-only
+      // unless the cached conversation is pinned on Google's side.
+      _localOnlyPins.addAll(_pins.where((id) => !(_convs[id]?.pinned ?? false)));
+      _saveList('local_pins', _localOnlyPins);
+    } else {
+      _localOnlyPins.addAll(_loadList('local_pins'));
+    }
+    _localUnpins.addAll(_loadList('local_unpins'));
     _localUnread.addAll(_loadList('local_unread'));
     _muted.addAll(_loadList('muted'));
     settings = Settings.fromJson(db.getKv('settings'));
@@ -94,6 +102,10 @@ class AppState extends ChangeNotifier {
   /// Pins made in kMessage that Google doesn't know about (pin can't be
   /// written to the phone yet), so a Google sync must not remove them.
   final Set<String> _localOnlyPins = {};
+
+  /// Chats pinned on Google but unpinned in kMessage (can't write the unpin
+  /// to the phone yet), so a sync must not re-pin them.
+  final Set<String> _localUnpins = {};
   final Set<String> _localUnread = {};
   final Set<String> _muted = {}; // the protocol can mute but doesn't report mute state
   final Map<String, Message> _replyTo = {}; // convId -> message being replied to
@@ -118,7 +130,9 @@ class AppState extends ChangeNotifier {
   void togglePin(String id) {
     if (_pins.remove(id)) {
       _localOnlyPins.remove(id);
+      if (_convs[id]?.pinned ?? false) _localUnpins.add(id);
     } else {
+      _localUnpins.remove(id);
       if (_pins.length >= maxPins) {
         _error('You can pin up to $maxPins conversations');
         return;
@@ -130,6 +144,7 @@ class AppState extends ChangeNotifier {
     }
     _saveList('pins', _pins);
     _saveList('local_pins', _localOnlyPins);
+    _saveList('local_unpins', _localUnpins);
     notifyListeners();
   }
 
@@ -144,18 +159,24 @@ class AppState extends ChangeNotifier {
     for (final c in seen) {
       if (c.pinned) {
         _localOnlyPins.remove(c.id);
+        if (_localUnpins.contains(c.id)) continue; // user unpinned it here
         if (!_pins.contains(c.id) && !c.deleted) {
           _pins.add(c.id);
           changed = true;
         }
-      } else if (_pins.contains(c.id) && !_localOnlyPins.contains(c.id)) {
-        _pins.remove(c.id);
-        changed = true;
+      } else {
+        // Google agrees it's unpinned now; the local override is no longer needed.
+        if (_localUnpins.remove(c.id)) changed = true;
+        if (_pins.contains(c.id) && !_localOnlyPins.contains(c.id)) {
+          _pins.remove(c.id);
+          changed = true;
+        }
       }
     }
     if (changed) {
       _saveList('pins', _pins);
       _saveList('local_pins', _localOnlyPins);
+      _saveList('local_unpins', _localUnpins);
     }
   }
 
