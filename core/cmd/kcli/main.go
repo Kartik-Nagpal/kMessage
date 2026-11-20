@@ -220,6 +220,7 @@ func cmdList(ctx context.Context, core *kcore.Core, args []string) error {
 	fs := flag.NewFlagSet("list", flag.ExitOnError)
 	n := fs.Int("n", 25, "number of conversations")
 	folder := fs.String("folder", "inbox", "inbox|archive|spam")
+	all := fs.Bool("all", false, "page through the whole folder (-n is the page size)")
 	if _, err := parseInterleaved(fs, args); err != nil {
 		return err
 	}
@@ -230,8 +231,22 @@ func cmdList(ctx context.Context, core *kcore.Core, args []string) error {
 	if err := connect(ctx, core); err != nil {
 		return err
 	}
-	convs, err := core.ListConversations(ctx, f, *n)
-	if err != nil {
+	var convs []*kcore.Conversation
+	if *all {
+		var cur *kcore.Cursor
+		for {
+			page, err := core.ListConversationsPage(ctx, f, *n, cur)
+			if err != nil {
+				return err
+			}
+			convs = append(convs, page.Conversations...)
+			fmt.Fprintf(os.Stderr, "page: %d (total %d)\n", len(page.Conversations), len(convs))
+			if page.Next == nil {
+				break
+			}
+			cur = page.Next
+		}
+	} else if convs, err = core.ListConversations(ctx, f, *n); err != nil {
 		return err
 	}
 	if *asJSON {

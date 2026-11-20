@@ -62,6 +62,37 @@ func (c *Core) ListConversations(ctx context.Context, folder Folder, count int) 
 	return out, nil
 }
 
+// ConversationPage is one page of a folder listing.
+type ConversationPage struct {
+	Conversations []*Conversation `json:"conversations"`
+	Next          *Cursor         `json:"next,omitempty"` // nil at the end of the folder
+}
+
+// ListConversationsPage lists one page of a folder starting after cursor
+// (nil for the newest). Used for the archive, which can hold hundreds of chats.
+func (c *Core) ListConversationsPage(ctx context.Context, folder Folder, count int, cursor *Cursor) (*ConversationPage, error) {
+	cli, err := c.client()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cli.ListConversations(ctx, &gmproto.ListConversationsRequest{
+		Count:  int64(count),
+		Folder: gmproto.ListConversationsRequest_Folder(folder),
+		Cursor: cursor.proto(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	page := &ConversationPage{Next: fromProtoCursor(resp.GetCursor())}
+	for _, conv := range resp.GetConversations() {
+		page.Conversations = append(page.Conversations, c.cacheConversation(conv))
+	}
+	if len(page.Conversations) == 0 || (page.Next != nil && cursor != nil && *page.Next == *cursor) {
+		page.Next = nil
+	}
+	return page, nil
+}
+
 type MessagePage struct {
 	Messages []*Message `json:"messages"` // newest first as returned by the phone
 	Total    int64      `json:"total"`

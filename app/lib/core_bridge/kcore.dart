@@ -10,6 +10,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 typedef _InitC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
@@ -86,6 +87,10 @@ void _eventLoop(SendPort out) {
 class Kcore {
   Kcore._();
   static final Kcore instance = Kcore._();
+
+  /// For test fakes that override [call]; never loads the native library.
+  @visibleForTesting
+  Kcore.forTesting();
 
   final _events = StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get events => _events.stream;

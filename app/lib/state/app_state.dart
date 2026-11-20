@@ -255,7 +255,7 @@ class AppState extends ChangeNotifier {
       await core.call('setArchived', {'convId': id, 'archived': archived});
       final c = _convs[id];
       if (c != null) _convs[id] = Conversation({...c.json, 'archived': archived});
-      if (archived && selectedId == id) selectedId = null;
+      if (archived && selectedId == id && !showArchived) selectedId = null;
       notifyListeners();
     } on KcoreException catch (e) {
       _error(e);
@@ -352,8 +352,59 @@ class AppState extends ChangeNotifier {
     return list;
   }
 
-  /// Pinned + unpinned in on-screen order (for keyboard navigation).
-  List<String> get navigationOrder => [for (final c in pinnedConversations) c.id, for (final c in conversations) c.id];
+  /// Archived chats, newest first (shown in the sidebar's Archived view).
+  List<Conversation> get archivedConversations {
+    final list = _convs.values.where((c) => c.archived && !c.deleted).toList()
+      ..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
+    return list;
+  }
+
+  /// Whether the sidebar shows the Archived view instead of the inbox.
+  bool showArchived = false;
+  bool archiveLoading = false;
+
+  void setShowArchived(bool v) {
+    if (showArchived == v) return;
+    showArchived = v;
+    notifyListeners();
+    if (v) unawaited(refreshArchive());
+  }
+
+  /// Pages through the phone's archive folder (it can hold hundreds of chats).
+  Future<void> refreshArchive({int pageSize = 100, int maxChats = 3000}) async {
+    if (archiveLoading) return;
+    archiveLoading = true;
+    notifyListeners();
+    try {
+      Object? cursor;
+      var total = 0;
+      do {
+        final res = await core.call('listConversationsPage',
+            {'folder': 'archive', 'count': pageSize, 'cursor': ?cursor}) as Map<String, dynamic>;
+        final convs = [
+          for (final c in (res['conversations'] as List?) ?? const []) Conversation(c as Map<String, dynamic>)
+        ];
+        for (final c in convs) {
+          _convs[c.id] = c;
+        }
+        db.upsertConversations(convs);
+        mergeGooglePins(convs);
+        total += convs.length;
+        cursor = res['next'];
+        notifyListeners();
+      } while (cursor != null && total < maxChats);
+    } on KcoreException catch (e) {
+      _error(e);
+    } finally {
+      archiveLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// On-screen order of the current sidebar view (for keyboard navigation).
+  List<String> get navigationOrder => showArchived
+      ? [for (final c in archivedConversations) c.id]
+      : [for (final c in pinnedConversations) c.id, for (final c in conversations) c.id];
 
   Conversation? conversation(String id) => _convs[id];
   Thread? thread(String id) => _threads[id];

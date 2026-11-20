@@ -40,7 +40,7 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 |---|---|---|
 | Chat row | swipe left | Delete (red) · Hide Alerts (purple) by default; full swipe fires the first |
 | Chat row | swipe right | Read / Unread (blue) by default |
-| Chat row or pin | right-click | Pin/Unpin · Mark Read/Unread · Hide Alerts · Delete |
+| Chat row or pin | right-click | Pin/Unpin · Mark Read/Unread · Hide Alerts · Archive/Unarchive · Delete |
 | Pin | long-press and drag onto another pin | reorder |
 | Message | swipe right | reply (RCS chats only; SMS/MMS can't carry replies) |
 | Thread | swipe left | reveal timestamps |
@@ -55,10 +55,15 @@ Swipe actions are configurable in **Settings** (gear icon): Read/Unread, Pin, Hi
 Delete, or None. Settings also has theme (system/light/dark), font, text size, notifications,
 Enter-to-send, and typing-indicator options.
 
+**Archived chats**: the archive-box button next to the gear opens the Archived view, which pages
+through the phone's whole archive folder (cached locally, so it opens instantly next time).
+Right-click or swipe a chat there to **Unarchive** it; archived rows always offer Unarchive on
+swipe-left, whatever the swipe settings. `‹` returns to Messages. From the CLI:
+`./bin/kcli list -folder archive -all`.
+
 **Pins** sync from Google Messages: on every connect, chats pinned on the phone are pinned here
 (new ones go at the end; the order is kept on this device). A chat is unpinned only when Google
-reports it as unpinned. Pinning *from* kMessage is local-only for now: libgm has no pin action,
-so we still need to capture which field messages.google.com sends.
+reports it as unpinned. Pinning *from* kMessage is local-only (see Known issues).
 "Unread" and mute state are also local: the protocol can't mark unread and doesn't report mute.
 
 ## Phase 0 runbook
@@ -110,3 +115,8 @@ Add `-loglevel debug` before the command to see libgm internals, or `-json` for 
 - **Composer cursor slightly too far left**: the text cursor in the message box sits a hair left of
   where it should (likely the `CupertinoTextField` horizontal padding vs. the rounded border).
   Postponed.
+- **Pinning in kMessage doesn't pin in Google Messages** (postponed feature). libgm has no pin
+  action, so pins/unpins made here stay on this device, and later Google syncs don't undo them.
+  Google → kMessage pin sync works. To build it, capture the request messages.google.com sends
+  when pinning (libgm's `manualdecrypt` tool), then add a `setPinned` call in `core/messaging.go`
+  and replace the `TODO(pin-write)` in `AppState.togglePin`.

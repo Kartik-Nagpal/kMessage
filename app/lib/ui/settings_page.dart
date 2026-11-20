@@ -82,7 +82,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 CupertinoListSection.insetGrouped(
                   header: const Text('SWIPE ACTIONS'),
                   footer: const Text('The first left-swipe action fires on a full swipe. '
-                      'Archived chats are hidden from the list.'),
+                      'Archived chats are under the archive button next to Settings.'),
                   children: [
                     _DropdownTile<SwipeKind>(
                       title: 'Swipe right',

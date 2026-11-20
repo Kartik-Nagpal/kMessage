@@ -220,6 +220,14 @@ func dispatch(method string, raw json.RawMessage) (any, error) {
 		}
 		return core.ListConversations(ctx, folderOf(p.Folder), p.Count)
 
+	case "listConversationsPage":
+		ctx, cancel := callCtx(60 * time.Second)
+		defer cancel()
+		if p.Count == 0 {
+			p.Count = 100
+		}
+		return core.ListConversationsPage(ctx, folderOf(p.Folder), p.Count, p.Cursor)
+
 	case "fetchMessages":
 		ctx, cancel := callCtx(60 * time.Second)
 		defer cancel()

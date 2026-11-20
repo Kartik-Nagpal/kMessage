@@ -17,34 +17,59 @@ class ChatList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
-    final convs = s.conversations;
-    final pins = s.pinnedConversations;
+    final archive = s.showArchived;
+    final convs = archive ? s.archivedConversations : s.conversations;
+    final pins = archive ? const <Conversation>[] : s.pinnedConversations;
+    final titleStyle = KText.title(context).copyWith(fontSize: 26, fontWeight: FontWeight.w700);
+    final iconColor = KColors.secondaryText.resolveFrom(context);
     return CustomScrollView(
       slivers: [
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 12, 8),
+            padding: EdgeInsets.fromLTRB(archive ? 4 : 16, 14, 12, 8),
             child: Row(children: [
-              Expanded(
-                child: Text('Messages',
-                    style: KText.title(context).copyWith(fontSize: 26, fontWeight: FontWeight.w700)),
-              ),
-              const SettingsButton(),
+              if (archive)
+                CupertinoButton(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(32, 32),
+                  onPressed: () => s.setShowArchived(false),
+                  child: const Icon(CupertinoIcons.chevron_back, size: 24),
+                ),
+              Expanded(child: Text(archive ? 'Archived' : 'Messages', style: titleStyle)),
+              if (archive && s.archiveLoading) const CupertinoActivityIndicator(),
+              if (!archive) ...[
+                GestureDetector(
+                  key: const ValueKey('archived-button'),
+                  onTap: () => s.setShowArchived(true),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(CupertinoIcons.archivebox, size: 22, color: iconColor),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                const SettingsButton(),
+              ],
             ]),
           ),
         ),
-        const SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: 12),
-            child: CupertinoSearchTextField(placeholder: 'Search'), // wired up in Phase 3
+        if (!archive)
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: CupertinoSearchTextField(placeholder: 'Search'), // wired up in Phase 3
+            ),
           ),
-        ),
         if (pins.isNotEmpty) SliverToBoxAdapter(child: PinnedGrid(pins: pins, onOpen: onOpen)),
         const SliverToBoxAdapter(child: SizedBox(height: 6)),
         if (convs.isEmpty && pins.isEmpty)
           SliverFillRemaining(
             hasScrollBody: false,
-            child: Center(child: Text('No conversations yet', style: KText.secondary(context))),
+            child: Center(
+              child: Text(
+                archive ? (s.archiveLoading ? 'Loading archived chats…' : 'No archived chats') : 'No conversations yet',
+                style: KText.secondary(context),
+              ),
+            ),
           )
         else
           SliverFixedExtentList(
@@ -74,7 +99,9 @@ List<MenuItem> conversationMenu(BuildContext context, Conversation c) {
         s.isUnread(c) ? CupertinoIcons.envelope_open : CupertinoIcons.envelope_badge, () => s.toggleRead(c.id)),
     MenuItem(s.isMuted(c.id) ? 'Show Alerts' : 'Hide Alerts',
         s.isMuted(c.id) ? CupertinoIcons.bell : CupertinoIcons.bell_slash, () => s.toggleMute(c.id)),
-    MenuItem('Archive', CupertinoIcons.archivebox, () => s.setArchived(c.id, true)),
+    c.archived
+        ? MenuItem('Unarchive', CupertinoIcons.tray_arrow_up, () => s.setArchived(c.id, false))
+        : MenuItem('Archive', CupertinoIcons.archivebox, () => s.setArchived(c.id, true)),
     MenuItem('Delete', CupertinoIcons.trash, () => confirmDelete(context, c), destructive: true),
   ];
 }
@@ -100,10 +127,10 @@ SwipeAction? swipeAction(BuildContext context, SwipeKind kind, Conversation c) {
         color: const Color(0xFF5E5CE6),
         onTap: () => s.toggleMute(c.id)),
     SwipeKind.archive => SwipeAction(
-        label: 'Archive',
-        icon: CupertinoIcons.archivebox_fill,
+        label: c.archived ? 'Unarchive' : 'Archive',
+        icon: c.archived ? CupertinoIcons.tray_arrow_up_fill : CupertinoIcons.archivebox_fill,
         color: const Color(0xFF8E8E93),
-        onTap: () => s.setArchived(c.id, true)),
+        onTap: () => s.setArchived(c.id, !c.archived)),
     SwipeKind.delete => SwipeAction(
         label: 'Delete',
         icon: CupertinoIcons.trash_fill,
@@ -153,6 +180,9 @@ class _ChatRow extends StatelessWidget {
       trailing: [
         ?swipeAction(context, st.swipeLeftPrimary, conv),
         if (st.swipeLeftSecondary != st.swipeLeftPrimary) ?swipeAction(context, st.swipeLeftSecondary, conv),
+        // Archived chats always offer Unarchive, whatever the swipe settings.
+        if (conv.archived && !{st.swipeRight, st.swipeLeftPrimary, st.swipeLeftSecondary}.contains(SwipeKind.archive))
+          ?swipeAction(context, SwipeKind.archive, conv),
       ],
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
