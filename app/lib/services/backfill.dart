@@ -38,7 +38,9 @@ class BackfillWorker extends ChangeNotifier {
     this.delay = const Duration(milliseconds: 300),
     this.shallowPages = 4,
     this.retryDelays = const [Duration(seconds: 5), Duration(seconds: 15), Duration(seconds: 60)],
+    this.emptyRecheckDelay = const Duration(seconds: 3),
   });
+  final Duration emptyRecheckDelay;
 
   final Kcore core;
   final LocalDb db;
@@ -175,9 +177,19 @@ class BackfillWorker extends ChangeNotifier {
   /// for a chat we haven't touched) until done or [maxPages].
   Future<void> _pageTail(BackfillRow r, {int? maxPages, Conversation? conv}) async {
     var pages = 0;
+    var lastPageFull = r.tailCursor != null; // resuming mid-history
     while (!r.done && (maxPages == null || pages < maxPages)) {
       final first = r.tailCursor == null;
-      final page = await _fetch(r.convId, r.tailCursor);
+      var page = await _fetch(r.convId, r.tailCursor);
+      // The phone reports no message total, so an empty page right after a
+      // full one is the only "end" signal; ask once more before trusting it
+      // (a false end would permanently truncate search and scrollback).
+      if (!first && page.messages.isEmpty && lastPageFull) {
+        _log('empty page after a full one; re-checking');
+        await Future<void>.delayed(emptyRecheckDelay);
+        page = await _fetch(r.convId, r.tailCursor);
+      }
+      lastPageFull = page.messages.length >= pageSize;
       // The conversation's timestamp can be later than its newest message
       // (reactions, status changes, empty chats); counting it as seen keeps
       // the head catch-up from refetching the chat on every run.

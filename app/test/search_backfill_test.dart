@@ -41,6 +41,7 @@ class FakePhone extends Kcore {
   /// (the phone bumps it for reactions/status changes).
   final Map<String, int> convSkew = {};
   int fetches = 0;
+  bool emptyOnce = false;
   void Function()? onFetch;
 
   @override
@@ -56,6 +57,10 @@ class FakePhone extends Kcore {
       case 'fetchMessages':
         fetches++;
         onFetch?.call();
+        if (emptyOnce) {
+          emptyOnce = false;
+          return {'messages': [], 'total': 0};
+        }
         final all = history[params['convId']]!;
         final cursor = params['cursor'] as Map?;
         final end = cursor == null ? all.length : int.parse(cursor['lastItemId'] as String);
@@ -168,6 +173,23 @@ void main() {
       final idle = phone.fetches;
       await worker().start();
       expect(phone.fetches, idle);
+    });
+
+    test('a spurious empty page is re-checked before the chat is marked done', () async {
+      final phone = FakePhone({'c': [for (var i = 0; i < 150; i++) msgJson('c', i)]});
+      phone.onFetch = () {
+        if (phone.fetches == 3) phone.emptyOnce = true; // third page blips empty
+      };
+      final w = BackfillWorker(
+          core: phone,
+          db: db,
+          isConnected: () => true,
+          onConversations: (_) {},
+          delay: Duration.zero,
+          emptyRecheckDelay: Duration.zero);
+      await w.start();
+      expect(db.messageCount(), 150);
+      expect(db.backfillRow('c')!.done, isTrue);
     });
 
     test('a chat timestamp newer than its last message does not refetch every run', () async {
