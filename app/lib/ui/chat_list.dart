@@ -2,8 +2,10 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 
 import '../data/models.dart';
 import '../state/app_state.dart';
+import '../state/settings.dart';
 import 'app_scope.dart';
 import 'context_menu.dart';
+import 'settings_page.dart';
 import 'swipe_actions.dart';
 import 'theme.dart';
 
@@ -21,8 +23,14 @@ class ChatList extends StatelessWidget {
       slivers: [
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-            child: Text('Messages', style: KText.title(context).copyWith(fontSize: 26, fontWeight: FontWeight.w700)),
+            padding: const EdgeInsets.fromLTRB(16, 14, 12, 8),
+            child: Row(children: [
+              Expanded(
+                child: Text('Messages',
+                    style: KText.title(context).copyWith(fontSize: 26, fontWeight: FontWeight.w700)),
+              ),
+              const SettingsButton(),
+            ]),
           ),
         ),
         const SliverToBoxAdapter(
@@ -40,7 +48,7 @@ class ChatList extends StatelessWidget {
           )
         else
           SliverFixedExtentList(
-            itemExtent: 76,
+            itemExtent: 76 * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.0),
             delegate: SliverChildBuilderDelegate(
               childCount: convs.length,
               (context, i) => _ChatRow(
@@ -66,8 +74,42 @@ List<MenuItem> conversationMenu(BuildContext context, Conversation c) {
         s.isUnread(c) ? CupertinoIcons.envelope_open : CupertinoIcons.envelope_badge, () => s.toggleRead(c.id)),
     MenuItem(s.isMuted(c.id) ? 'Show Alerts' : 'Hide Alerts',
         s.isMuted(c.id) ? CupertinoIcons.bell : CupertinoIcons.bell_slash, () => s.toggleMute(c.id)),
+    MenuItem('Archive', CupertinoIcons.archivebox, () => s.setArchived(c.id, true)),
     MenuItem('Delete', CupertinoIcons.trash, () => confirmDelete(context, c), destructive: true),
   ];
+}
+
+/// Builds the swipe button for a configured [SwipeKind] (null for none).
+SwipeAction? swipeAction(BuildContext context, SwipeKind kind, Conversation c) {
+  final s = AppScope.read(context);
+  return switch (kind) {
+    SwipeKind.none => null,
+    SwipeKind.read => SwipeAction(
+        label: s.isUnread(c) ? 'Read' : 'Unread',
+        icon: s.isUnread(c) ? CupertinoIcons.chat_bubble_fill : CupertinoIcons.chat_bubble_text_fill,
+        color: KColors.rcsBlue,
+        onTap: () => s.toggleRead(c.id)),
+    SwipeKind.pin => SwipeAction(
+        label: s.isPinned(c.id) ? 'Unpin' : 'Pin',
+        icon: s.isPinned(c.id) ? CupertinoIcons.pin_slash_fill : CupertinoIcons.pin_fill,
+        color: const Color(0xFFFF9F0A),
+        onTap: () => s.togglePin(c.id)),
+    SwipeKind.mute => SwipeAction(
+        label: s.isMuted(c.id) ? 'Show Alerts' : 'Hide Alerts',
+        icon: s.isMuted(c.id) ? CupertinoIcons.bell_fill : CupertinoIcons.bell_slash_fill,
+        color: const Color(0xFF5E5CE6),
+        onTap: () => s.toggleMute(c.id)),
+    SwipeKind.archive => SwipeAction(
+        label: 'Archive',
+        icon: CupertinoIcons.archivebox_fill,
+        color: const Color(0xFF8E8E93),
+        onTap: () => s.setArchived(c.id, true)),
+    SwipeKind.delete => SwipeAction(
+        label: 'Delete',
+        icon: CupertinoIcons.trash_fill,
+        color: const Color(0xFFFF3B30),
+        onTap: () => confirmDelete(context, c)),
+  };
 }
 
 Future<void> confirmDelete(BuildContext context, Conversation c) async {
@@ -104,28 +146,13 @@ class _ChatRow extends StatelessWidget {
     final preview = typing ? 'typing…' : (conv.previewFromMe ? 'You: ${conv.preview}' : conv.preview);
     final bg = KColors.sidebar.resolveFrom(context);
 
+    final st = s.settings;
     return SwipeActions(
-      leading: [
-        SwipeAction(
-          label: unread ? 'Read' : 'Unread',
-          icon: unread ? CupertinoIcons.chat_bubble_fill : CupertinoIcons.chat_bubble_text_fill,
-          color: KColors.rcsBlue,
-          onTap: () => s.toggleRead(conv.id),
-        ),
-      ],
+      fullSwipe: st.fullSwipe,
+      leading: [?swipeAction(context, st.swipeRight, conv)],
       trailing: [
-        SwipeAction(
-          label: 'Delete',
-          icon: CupertinoIcons.trash_fill,
-          color: const Color(0xFFFF3B30),
-          onTap: () => confirmDelete(context, conv),
-        ),
-        SwipeAction(
-          label: muted ? 'Show Alerts' : 'Hide Alerts',
-          icon: muted ? CupertinoIcons.bell_fill : CupertinoIcons.bell_slash_fill,
-          color: const Color(0xFF5E5CE6),
-          onTap: () => s.toggleMute(conv.id),
-        ),
+        ?swipeAction(context, st.swipeLeftPrimary, conv),
+        if (st.swipeLeftSecondary != st.swipeLeftPrimary) ?swipeAction(context, st.swipeLeftSecondary, conv),
       ],
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,

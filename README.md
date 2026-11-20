@@ -38,21 +38,28 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 
 | Where | Gesture (touch / mouse drag / two-finger trackpad) | Action |
 |---|---|---|
-| Chat row | swipe left | Delete (red) · Hide Alerts (purple); full swipe deletes |
-| Chat row | swipe right | Read / Unread (blue); full swipe toggles |
+| Chat row | swipe left | Delete (red) · Hide Alerts (purple) by default; full swipe fires the first |
+| Chat row | swipe right | Read / Unread (blue) by default |
 | Chat row or pin | right-click | Pin/Unpin · Mark Read/Unread · Hide Alerts · Delete |
 | Pin | long-press and drag onto another pin | reorder |
-| Message | swipe right | reply |
+| Message | swipe right | reply (RCS chats only; SMS/MMS can't carry replies) |
 | Thread | swipe left | reveal timestamps |
 | Message | double-click, or hover → 🙂 | tapback (❤️ 👍 👎 😂 😮 🤔) |
-| Message | right-click / long-press | tapbacks · Reply · Copy · Delete for Me |
+| Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Delete for Me |
 | Composer | `+` | attach a file |
 
 Keyboard: `Enter` send · `Shift+Enter` newline · `Esc` cancel reply · `Alt+↑/↓` previous/next chat ·
 `Ctrl+Shift+P` pin/unpin · `Ctrl+Shift+U` toggle unread.
 
-Pins, "unread", and mute state are **local to kMessage**: the protocol can't set pins or mark
-unread, and it doesn't report mute state. On first sync, pins start from your Google Messages pins.
+Swipe actions are configurable in **Settings** (gear icon): Read/Unread, Pin, Hide Alerts, Archive,
+Delete, or None. Settings also has theme (system/light/dark), font, text size, notifications,
+Enter-to-send, and typing-indicator options.
+
+**Pins** sync from Google Messages: on every connect, chats pinned on the phone are pinned here
+(new ones go at the end; the order is kept on this device). A chat is unpinned only when Google
+reports it as unpinned. Pinning *from* kMessage is local-only for now: libgm has no pin action,
+so we still need to capture which field messages.google.com sends.
+"Unread" and mute state are also local: the protocol can't mark unread and doesn't report mute.
 
 ## Phase 0 runbook
 
@@ -100,3 +107,6 @@ Add `-loglevel debug` before the command to see libgm internals, or `-json` for 
   (avatar and name above the messages) is drawn in a different shade from the message area,
   so it looks like a mismatched band. Likely `_Header` in `app/lib/ui/conversation_view.dart`
   using `KColors.sidebar` instead of a translucent/blurred bar like iMessage's. Postponed to UI polish.
+- **Composer cursor slightly too far left**: the text cursor in the message box sits a hair left of
+  where it should (likely the `CupertinoTextField` horizontal padding vs. the rounded border).
+  Postponed.

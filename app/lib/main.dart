@@ -3,7 +3,9 @@ import 'package:flutter/services.dart';
 
 import 'core_bridge/kcore.dart';
 import 'data/db.dart';
+import 'services/notifications.dart';
 import 'state/app_state.dart';
+import 'state/settings.dart';
 import 'ui/app_scope.dart';
 import 'ui/chat_list.dart';
 import 'ui/conn_banner.dart';
@@ -18,6 +20,7 @@ Future<void> main() async {
   final db = LocalDb.open(init['dataDir'] as String);
   final state = AppState(core, db,
       hasSession: init['hasSession'] as bool? ?? false, dataDir: init['dataDir'] as String);
+  await Notifier.instance.init(onOpen: state.select);
   runApp(AppScope(state: state, child: const KMessageApp()));
   state.connect();
 }
@@ -27,12 +30,26 @@ class KMessageApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const CupertinoApp(
+    final st = AppScope.of(context).settings;
+    final font = st.fontFamily;
+    return CupertinoApp(
       title: 'kMessage',
       debugShowCheckedModeBanner: false,
-      // brightness unset → follows the system light/dark setting
-      theme: CupertinoThemeData(primaryColor: KColors.rcsBlue),
-      home: _Root(),
+      theme: CupertinoThemeData(
+        primaryColor: KColors.rcsBlue,
+        brightness: switch (st.theme) {
+          ThemePref.system => null, // follow the OS
+          ThemePref.light => Brightness.light,
+          ThemePref.dark => Brightness.dark,
+        },
+        textTheme: font == null ? null : CupertinoTextThemeData(textStyle: TextStyle(fontFamily: font)),
+      ),
+      // Font + text size apply to the whole app (KText styles inherit fontFamily).
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(st.fontScale)),
+        child: DefaultTextStyle.merge(style: TextStyle(fontFamily: font), child: child!),
+      ),
+      home: const _Root(),
     );
   }
 }
@@ -59,8 +76,10 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Desktop reports `resumed` when the window regains focus.
-    if (state == AppLifecycleState.resumed) AppScope.read(context).onFocus();
+    // Desktop reports `resumed`/`inactive` as the window gains/loses focus.
+    final s = AppScope.read(context);
+    s.focused = state == AppLifecycleState.resumed;
+    if (s.focused) s.onFocus();
   }
 
   @override

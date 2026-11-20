@@ -24,12 +24,16 @@ class SwipeActions extends StatefulWidget {
     this.leading = const [],
     this.trailing = const [],
     this.actionWidth = 74,
+    this.fullSwipe = true,
   });
 
   final Widget child;
   final List<SwipeAction> leading;
   final List<SwipeAction> trailing;
   final double actionWidth;
+
+  /// Whether swiping past ~55% of the width fires the primary action.
+  final bool fullSwipe;
 
   /// The currently open row, so opening another closes it.
   static final ValueNotifier<Object?> openRow = ValueNotifier(null);
@@ -75,15 +79,17 @@ class _SwipeActionsState extends State<SwipeActions> with SingleTickerProviderSt
     if (widget.leading.isEmpty) next = next.clamp(-double.infinity, 0);
     if (widget.trailing.isEmpty) next = next.clamp(0, double.infinity);
     // Rubber-band past the full-swipe point.
-    next = next.clamp(-_width, _width);
+    next = widget.fullSwipe
+        ? next.clamp(-_width, _width)
+        : next.clamp(-_maxTrailing - 24, _maxLeading + 24);
     _ctrl.value = next;
   }
 
   void _onEnd(DragEndDetails d) {
     final v = d.primaryVelocity ?? 0;
-    if (_offset < -_fullThreshold && widget.trailing.isNotEmpty) {
+    if (widget.fullSwipe && _offset < -_fullThreshold && widget.trailing.isNotEmpty) {
       _fire(widget.trailing.first);
-    } else if (_offset > _fullThreshold && widget.leading.isNotEmpty) {
+    } else if (widget.fullSwipe && _offset > _fullThreshold && widget.leading.isNotEmpty) {
       _fire(widget.leading.first);
     } else if (_offset < 0) {
       _animateTo((_offset < -_maxTrailing / 2 || v < -600) && v < 300 ? -_maxTrailing : 0);
@@ -99,7 +105,7 @@ class _SwipeActionsState extends State<SwipeActions> with SingleTickerProviderSt
 
   Widget _buttons(List<SwipeAction> actions, {required bool leading}) {
     final revealed = leading ? _offset.clamp(0.0, _width) : (-_offset).clamp(0.0, _width);
-    final full = revealed > _fullThreshold;
+    final full = widget.fullSwipe && revealed > _fullThreshold;
     final n = actions.length;
     return Row(
       mainAxisAlignment: leading ? MainAxisAlignment.start : MainAxisAlignment.end,

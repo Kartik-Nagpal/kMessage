@@ -254,7 +254,7 @@ class _MessageBubbleState extends State<_MessageBubble> {
       position: pos,
       header: _TapbackBar(message: m, myId: widget.myId),
       items: [
-        MenuItem('Reply', CupertinoIcons.reply, () => s.setReplyTo(m.conversationId, m)),
+        if (s.canReply(m)) MenuItem('Reply', CupertinoIcons.reply, () => s.setReplyTo(m.conversationId, m)),
         if (m.text.isNotEmpty)
           MenuItem('Copy', CupertinoIcons.doc_on_doc, () => Clipboard.setData(ClipboardData(text: m.text))),
         MenuItem('Delete for Me', CupertinoIcons.trash, () => s.deleteMessage(m), destructive: true),
@@ -273,6 +273,7 @@ class _MessageBubbleState extends State<_MessageBubble> {
   Widget build(BuildContext context) {
     final me = m.fromMe;
     final canInteract = !m.isPending && !m.isDeleted;
+    final canReply = AppScope.of(context).canReply(m); // RCS only
     final bubble = _BubbleBody(
       message: m,
       replyTo: widget.replyTo,
@@ -287,10 +288,11 @@ class _MessageBubbleState extends State<_MessageBubble> {
         ignoring: !(_hover && canInteract),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           _HoverButton(icon: CupertinoIcons.smiley, tooltip: 'React', onTap: _openTapbacks),
-          _HoverButton(
-              icon: CupertinoIcons.reply,
-              tooltip: 'Reply',
-              onTap: () => AppScope.read(context).setReplyTo(m.conversationId, m)),
+          if (canReply)
+            _HoverButton(
+                icon: CupertinoIcons.reply,
+                tooltip: 'Reply',
+                onTap: () => AppScope.read(context).setReplyTo(m.conversationId, m)),
         ]),
       ),
     );
@@ -306,7 +308,7 @@ class _MessageBubbleState extends State<_MessageBubble> {
         onHorizontalDragUpdate: (d) {
           // Right → reply on this bubble; left → timestamp reveal for the thread.
           if (!_decided) {
-            _draggingReply = d.delta.dx > 0 && canInteract;
+            _draggingReply = d.delta.dx > 0 && canReply;
             _decided = true;
           }
           if (_draggingReply) {
@@ -824,10 +826,13 @@ class _ComposerState extends State<_Composer> {
                 child: Focus(
                   onKeyEvent: (node, event) {
                     if (event is! KeyDownEvent) return KeyEventResult.ignored;
-                    // Enter sends; Shift+Enter inserts a newline; Esc cancels a reply.
-                    if ((event.logicalKey == LogicalKeyboardKey.enter ||
-                            event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
-                        !HardwareKeyboard.instance.isShiftPressed) {
+                    // Enter sends (Shift+Enter newline), or Ctrl+Enter sends when
+                    // "Enter sends" is off. Esc cancels a reply.
+                    final isEnter = event.logicalKey == LogicalKeyboardKey.enter ||
+                        event.logicalKey == LogicalKeyboardKey.numpadEnter;
+                    final kb = HardwareKeyboard.instance;
+                    if (isEnter &&
+                        (s.settings.enterToSend ? !kb.isShiftPressed : kb.isControlPressed)) {
                       _send();
                       return KeyEventResult.handled;
                     }

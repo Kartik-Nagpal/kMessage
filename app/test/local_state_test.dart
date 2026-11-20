@@ -69,4 +69,37 @@ void main() {
     s.toggleRead('1');
     expect(s.isUnread(s.conversation('1')!), isFalse);
   });
+
+  group('Google pin sync', () {
+    test('Google-pinned chats are appended after the local order', () {
+      final s = state();
+      s.togglePin('2'); // local-only pin
+      s.mergeGooglePins([conv('3', pinned: true), conv('1', pinned: true)]);
+      expect([for (final c in s.pinnedConversations) c.id], ['2', '3', '1']);
+    });
+
+    test('reordering survives a restart + resync', () {
+      final s = state();
+      s.mergeGooglePins([conv('1', pinned: true), conv('2', pinned: true), conv('3', pinned: true)]);
+      s.movePin('3', 0);
+      final restarted = state();
+      restarted.mergeGooglePins([conv('1', pinned: true), conv('2', pinned: true), conv('3', pinned: true)]);
+      expect([for (final c in restarted.pinnedConversations) c.id], ['3', '1', '2']);
+    });
+
+    test('unpinned on the phone → removed; missing from the list → kept', () {
+      final s = state();
+      s.mergeGooglePins([conv('1', pinned: true), conv('2', pinned: true)]);
+      s.mergeGooglePins([conv('1')]); // 1 seen unpinned, 2 not in this (capped) list
+      expect([for (final c in s.pinnedConversations) c.id], ['2']);
+    });
+
+    test('kMessage-only pins are not removed by a sync', () {
+      final s = state();
+      s.togglePin('4');
+      s.mergeGooglePins([conv('4')]); // Google says not pinned (we could not write it)
+      expect(s.isPinned('4'), isTrue);
+      expect(state().isPinned('4'), isTrue); // persisted across restart
+    });
+  });
 }

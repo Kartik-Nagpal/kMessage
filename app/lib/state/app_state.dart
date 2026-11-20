@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import '../core_bridge/kcore.dart';
 import '../data/db.dart';
 import '../data/models.dart';
+import '../services/notifications.dart';
+import 'settings.dart';
 
 enum ConnState {
   disconnected,
@@ -60,9 +62,24 @@ class AppState extends ChangeNotifier {
       _convs[c.id] = c;
     }
     _pins.addAll(_loadList('pins'));
+    _localOnlyPins.addAll(_loadList('local_pins'));
     _localUnread.addAll(_loadList('local_unread'));
     _muted.addAll(_loadList('muted'));
+    settings = Settings.fromJson(db.getKv('settings'));
   }
+
+  // ----------------------------------------------------------------- settings
+
+  late Settings settings;
+
+  void updateSettings(Settings next) {
+    settings = next;
+    db.setKv('settings', jsonEncode(next.toJson()));
+    notifyListeners();
+  }
+
+  /// Whether the window has focus (drives notification suppression).
+  bool focused = true;
 
   final Kcore core;
   final LocalDb db;
@@ -73,7 +90,10 @@ class AppState extends ChangeNotifier {
   // Google's protocol can't set pins or mark unread, so these live locally.
 
   static const maxPins = 9; // same limit as iMessage
-  final List<String> _pins = [];
+  final List<String> _pins = []; // display order (device-local)
+  /// Pins made in kMessage that Google doesn't know about (pin can't be
+  /// written to the phone yet), so a Google sync must not remove them.
+  final Set<String> _localOnlyPins = {};
   final Set<String> _localUnread = {};
   final Set<String> _muted = {}; // the protocol can mute but doesn't report mute state
   final Map<String, Message> _replyTo = {}; // convId -> message being replied to
@@ -96,15 +116,47 @@ class AppState extends ChangeNotifier {
   Message? replyTo(String convId) => _replyTo[convId];
 
   void togglePin(String id) {
-    if (!_pins.remove(id)) {
+    if (_pins.remove(id)) {
+      _localOnlyPins.remove(id);
+    } else {
       if (_pins.length >= maxPins) {
         _error('You can pin up to $maxPins conversations');
         return;
       }
       _pins.add(id);
+      // TODO(pin-write): call core 'setPinned' once the protocol field is known;
+      // until then the pin lives only in kMessage.
+      if (!(_convs[id]?.pinned ?? false)) _localOnlyPins.add(id);
     }
     _saveList('pins', _pins);
+    _saveList('local_pins', _localOnlyPins);
     notifyListeners();
+  }
+
+  /// Applies Google's pinned flags: Google decides *which* chats are pinned,
+  /// local storage keeps the *order*, newly pinned chats go to the end.
+  /// A pin is only removed when the conversation is actually seen with
+  /// pinned=false (absence from a capped/inbox-only list proves nothing),
+  /// and never for kMessage-only pins.
+  @visibleForTesting
+  void mergeGooglePins(Iterable<Conversation> seen) {
+    var changed = false;
+    for (final c in seen) {
+      if (c.pinned) {
+        _localOnlyPins.remove(c.id);
+        if (!_pins.contains(c.id) && !c.deleted) {
+          _pins.add(c.id);
+          changed = true;
+        }
+      } else if (_pins.contains(c.id) && !_localOnlyPins.contains(c.id)) {
+        _pins.remove(c.id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      _saveList('pins', _pins);
+      _saveList('local_pins', _localOnlyPins);
+    }
   }
 
   void movePin(String id, int toIndex) {
@@ -164,9 +216,29 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Replies only exist on RCS: the phone drops reply metadata for SMS/MMS,
+  /// even for an SMS message inside an RCS chat.
+  bool canReply(Message m) {
+    final c = _convs[m.conversationId];
+    return c != null && c.isRcs && !m.isSms && !m.isPending && !m.isDeleted && !m.isTombstone;
+  }
+
   void setReplyTo(String convId, Message? m) {
+    if (m != null && !canReply(m)) return;
     m == null ? _replyTo.remove(convId) : _replyTo[convId] = m;
     notifyListeners();
+  }
+
+  Future<void> setArchived(String id, bool archived) async {
+    try {
+      await core.call('setArchived', {'convId': id, 'archived': archived});
+      final c = _convs[id];
+      if (c != null) _convs[id] = Conversation({...c.json, 'archived': archived});
+      if (archived && selectedId == id) selectedId = null;
+      notifyListeners();
+    } on KcoreException catch (e) {
+      _error(e);
+    }
   }
 
   /// My participant id in a conversation (to know which reactions are mine).
@@ -297,21 +369,11 @@ class AppState extends ChangeNotifier {
         _convs[c.id] = c;
       }
       db.upsertConversations(convs);
-      _seedPinsOnce(convs);
+      mergeGooglePins(convs);
       notifyListeners();
     } on KcoreException catch (e) {
       _error(e);
     }
-  }
-
-  /// First sync only: start local pins from the chats pinned in Google Messages.
-  void _seedPinsOnce(List<Conversation> convs) {
-    if (db.getKv('pins_seeded') != null) return;
-    db.setKv('pins_seeded', '1');
-    for (final c in convs) {
-      if (c.pinned && !_pins.contains(c.id) && _pins.length < maxPins) _pins.add(c.id);
-    }
-    _saveList('pins', _pins);
   }
 
   Future<void> pair(String cookiesJson) async {
@@ -347,6 +409,8 @@ class AppState extends ChangeNotifier {
   Future<void> select(String convId) async {
     selectedId = convId;
     if (_localUnread.remove(convId)) _saveList('local_unread', _localUnread);
+    final draft = _replyTo[convId];
+    if (draft != null && !canReply(draft)) _replyTo.remove(convId);
     final t = _threads.putIfAbsent(convId, () {
       final t = Thread(convId);
       db.messages(convId).forEach(t.upsert); // instant from cache
@@ -438,6 +502,7 @@ class AppState extends ChangeNotifier {
   }
 
   void setTyping(String convId, bool typing) {
+    if (typing && !settings.sendTypingIndicators) return;
     core.call('setTyping', {'convId': convId, 'typing': typing}).catchError((_) => null);
   }
 
@@ -454,10 +519,16 @@ class AppState extends ChangeNotifier {
       case 'conversation':
         final c = Conversation(e['conversation'] as Map<String, dynamic>);
         _convs[c.id] = c;
-        if (c.deleted && _pins.remove(c.id)) _saveList('pins', _pins);
+        if (c.deleted && _pins.remove(c.id)) {
+          _saveList('pins', _pins);
+        } else {
+          mergeGooglePins([c]);
+        }
         db.upsertConversations([c]);
       case 'message':
-        _onMessage(Message(e['message'] as Map<String, dynamic>));
+        final m = Message(e['message'] as Map<String, dynamic>);
+        _onMessage(m);
+        if (e['isOld'] != true) _maybeNotify(m);
       case 'typing':
         final t = e['typing'] as Map<String, dynamic>;
         final id = t['conversationId'] as String;
@@ -499,6 +570,24 @@ class AppState extends ChangeNotifier {
         core.call('markRead', {'convId': c.id, 'msgId': m.id}).catchError((_) => null);
       }
     }
+  }
+
+  final Set<String> _notified = {};
+
+  void _maybeNotify(Message m) {
+    if (!settings.notifications || m.fromMe || m.isTombstone || m.isDeleted) return;
+    if (m.status != 'received' || !_notified.add(m.id)) return; // once per message
+    if (_muted.contains(m.conversationId)) return;
+    if (focused && selectedId == m.conversationId && !settings.notifyWhenFocused) return;
+    final c = _convs[m.conversationId];
+    final sender = m.senderName.isNotEmpty ? m.senderName : (c?.participantName(m.senderId) ?? '');
+    final title = c == null
+        ? (sender.isNotEmpty ? sender : 'New message')
+        : (c.isGroup && sender.isNotEmpty ? '$sender · ${c.name}' : c.name);
+    final body = !settings.notificationPreview
+        ? 'New message'
+        : (m.text.isNotEmpty ? m.text : (m.media.isNotEmpty ? 'Attachment' : 'New message'));
+    Notifier.instance.show(convId: m.conversationId, title: title, body: body, sound: settings.notificationSound);
   }
 
   void _error(Object e) {

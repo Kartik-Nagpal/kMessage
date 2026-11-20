@@ -29,8 +29,11 @@ Future<void> showContextMenu(
   entry = OverlayEntry(
     builder: (ctx) {
       final screen = MediaQuery.sizeOf(ctx);
-      const width = 230.0;
-      final height = items.length * 36.0 + 12 + (header != null ? 56 : 0);
+      final rowH = 36.0 * MediaQuery.textScalerOf(ctx).scale(1);
+      const width = 240.0;
+      final headerH = header != null ? 56.0 : 0.0;
+      final maxItemsH = screen.height - 16 - headerH - 12;
+      final height = (items.length * rowH).clamp(0.0, maxItemsH) + 12 + headerH;
       final left = position.dx.clamp(8.0, screen.width - width - 8);
       final top = position.dy.clamp(8.0, screen.height - height - 8);
       return Stack(
@@ -55,6 +58,7 @@ Future<void> showContextMenu(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: _CloseScope(close: close, child: header),
                   ),
+                if (items.isNotEmpty)
                 Container(
                   padding: const EdgeInsets.symmetric(vertical: 6),
                   decoration: BoxDecoration(
@@ -62,12 +66,16 @@ Future<void> showContextMenu(
                     borderRadius: BorderRadius.circular(12),
                     boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 24, offset: Offset(0, 8))],
                   ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final item in items)
-                        _MenuRow(item: item, onDone: close),
-                    ],
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: maxItemsH),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final item in items) _MenuRow(item: item, onDone: close, height: rowH),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ],
@@ -92,9 +100,10 @@ void closeContextMenu(BuildContext context) =>
     context.getInheritedWidgetOfExactType<_CloseScope>()?.close();
 
 class _MenuRow extends StatefulWidget {
-  const _MenuRow({required this.item, required this.onDone});
+  const _MenuRow({required this.item, required this.onDone, required this.height});
   final MenuItem item;
   final VoidCallback onDone;
+  final double height;
 
   @override
   State<_MenuRow> createState() => _MenuRowState();
@@ -118,7 +127,7 @@ class _MenuRowState extends State<_MenuRow> {
           widget.item.onTap();
         },
         child: Container(
-          height: 36,
+          height: widget.height,
           margin: const EdgeInsets.symmetric(horizontal: 6),
           padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
