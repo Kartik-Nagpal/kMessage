@@ -1,0 +1,13 @@
+# build output
+/core/bin/
+*.so
+*.dll
+# local secrets / session state — never commit
+cookies*.json
+session*.json
+*.log
+*.out
+/core/bin/
+# Flutter
+/app/build/
+/app/.dart_tool/

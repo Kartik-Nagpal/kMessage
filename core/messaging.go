@@ -1,0 +1,312 @@
+package kcore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/util"
+)
+
+type Folder int
+
+const (
+	FolderInbox   Folder = Folder(gmproto.ListConversationsRequest_INBOX)
+	FolderArchive Folder = Folder(gmproto.ListConversationsRequest_ARCHIVE)
+	FolderSpam    Folder = Folder(gmproto.ListConversationsRequest_SPAM_BLOCKED)
+)
+
+// Cursor is an opaque pagination token for message history (nil = newest page).
+type Cursor struct {
+	LastItemID        string `json:"lastItemId"`
+	LastItemTimestamp int64  `json:"lastItemTimestamp"`
+}
+
+func (cur *Cursor) proto() *gmproto.Cursor {
+	if cur == nil {
+		return nil
+	}
+	return &gmproto.Cursor{LastItemID: cur.LastItemID, LastItemTimestamp: cur.LastItemTimestamp}
+}
+
+func fromProtoCursor(c *gmproto.Cursor) *Cursor {
+	if c == nil || c.GetLastItemID() == "" {
+		return nil
+	}
+	return &Cursor{LastItemID: c.GetLastItemID(), LastItemTimestamp: c.GetLastItemTimestamp()}
+}
+
+// ListConversations returns up to count conversations from a folder, newest first.
+func (c *Core) ListConversations(ctx context.Context, folder Folder, count int) ([]*Conversation, error) {
+	cli, err := c.client()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cli.ListConversations(ctx, &gmproto.ListConversationsRequest{
+		Count:  int64(count),
+		Folder: gmproto.ListConversationsRequest_Folder(folder),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*Conversation, 0, len(resp.GetConversations()))
+	for _, conv := range resp.GetConversations() {
+		out = append(out, c.cacheConversation(conv))
+	}
+	return out, nil
+}
+
+type MessagePage struct {
+	Messages []*Message `json:"messages"` // newest first as returned by the phone
+	Total    int64      `json:"total"`
+	Next     *Cursor    `json:"next,omitempty"` // nil when the start of history is reached
+}
+
+// FetchMessages pages backwards through a conversation's history.
+func (c *Core) FetchMessages(ctx context.Context, convID string, count int, cursor *Cursor) (*MessagePage, error) {
+	cli, err := c.client()
+	if err != nil {
+		return nil, err
+	}
+	resp, err := cli.FetchMessages(ctx, convID, int64(count), cursor.proto())
+	if err != nil {
+		return nil, err
+	}
+	page := &MessagePage{Total: resp.GetTotalMessages(), Next: fromProtoCursor(resp.GetCursor())}
+	for _, m := range resp.GetMessages() {
+		page.Messages = append(page.Messages, convertMessage(m))
+	}
+	// Guard against a cursor that doesn't advance (would loop forever in backfill).
+	if page.Next != nil && cursor != nil && *page.Next == *cursor {
+		page.Next = nil
+	}
+	if len(page.Messages) == 0 {
+		page.Next = nil
+	}
+	return page, nil
+}
+
+// newTmpID returns a UUID, matching the official app (and libgm). A custom
+// format appeared to stop the phone echoing the tmp ID back on the sent message.
+func newTmpID() string { return util.GenerateTmpID() }
+
+type SendOptions struct {
+	ReplyToID string
+	// SIMNumber overrides the conversation's default SIM (0 = default).
+	SIMNumber int32
+}
+
+func (c *Core) buildSend(ctx context.Context, convID string, opts SendOptions) (*gmproto.SendMessageRequest, error) {
+	conv, err := c.conversation(ctx, convID)
+	if err != nil {
+		return nil, err
+	}
+	tmp := newTmpID()
+	sim := conv.simPayload
+	if opts.SIMNumber != 0 {
+		sim = &gmproto.SIMPayload{SIMNumber: opts.SIMNumber}
+	}
+	req := &gmproto.SendMessageRequest{
+		ConversationID: convID,
+		MessagePayload: &gmproto.MessagePayload{
+			TmpID:          tmp,
+			TmpID2:         tmp,
+			ConversationID: convID,
+			ParticipantID:  conv.OutgoingID,
+		},
+		SIMPayload: sim,
+		TmpID:      tmp,
+	}
+	if opts.ReplyToID != "" {
+		req.Reply = &gmproto.ReplyPayload{MessageID: opts.ReplyToID}
+	}
+	return req, nil
+}
+
+func (c *Core) send(ctx context.Context, req *gmproto.SendMessageRequest) (string, error) {
+	cli, err := c.client()
+	if err != nil {
+		return "", err
+	}
+	resp, err := cli.SendMessage(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	if resp.GetStatus() != gmproto.SendMessageResponse_SUCCESS {
+		return "", fmt.Errorf("send failed: %s", resp.GetStatus())
+	}
+	return req.TmpID, nil
+}
+
+// SendText sends a text message. Returns the tmpID; the real message (with its
+// server ID) arrives later as an EvMessage with the same TmpID.
+func (c *Core) SendText(ctx context.Context, convID, text string, opts SendOptions) (string, error) {
+	req, err := c.buildSend(ctx, convID, opts)
+	if err != nil {
+		return "", err
+	}
+	req.MessagePayload.MessageInfo = []*gmproto.MessageInfo{{
+		Data: &gmproto.MessageInfo_MessageContent{MessageContent: &gmproto.MessageContent{Content: text}},
+	}}
+	return c.send(ctx, req)
+}
+
+// SendFile uploads a file and sends it as media. A caption, if any, is sent as
+// a separate text message (captioned media is unreliable; mautrix issue #95).
+func (c *Core) SendFile(ctx context.Context, convID, path, caption string, opts SendOptions) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	mimeType := mime.TypeByExtension(filepath.Ext(path))
+	if mimeType == "" {
+		mimeType = http.DetectContentType(data)
+	}
+	cli, err := c.client()
+	if err != nil {
+		return "", err
+	}
+	media, err := cli.UploadMedia(ctx, data, filepath.Base(path), mimeType)
+	if err != nil {
+		return "", fmt.Errorf("upload: %w", err)
+	}
+	req, err := c.buildSend(ctx, convID, opts)
+	if err != nil {
+		return "", err
+	}
+	req.MessagePayload.MessageInfo = []*gmproto.MessageInfo{{
+		Data: &gmproto.MessageInfo_MediaContent{MediaContent: media},
+	}}
+	tmp, err := c.send(ctx, req)
+	if err != nil || caption == "" {
+		return tmp, err
+	}
+	_, err = c.SendText(ctx, convID, caption, SendOptions{SIMNumber: opts.SIMNumber})
+	return tmp, err
+}
+
+// React adds (or removes) an emoji reaction. Any emoji is allowed.
+func (c *Core) React(ctx context.Context, convID, msgID, emoji string, remove bool) error {
+	cli, err := c.client()
+	if err != nil {
+		return err
+	}
+	action := gmproto.SendReactionRequest_ADD
+	if remove {
+		action = gmproto.SendReactionRequest_REMOVE
+	}
+	var sim *gmproto.SIMPayload
+	if conv, err := c.conversation(ctx, convID); err == nil {
+		sim = conv.simPayload
+	}
+	resp, err := cli.SendReaction(ctx, &gmproto.SendReactionRequest{
+		MessageID:    msgID,
+		ReactionData: gmproto.MakeReactionData(emoji),
+		Action:       action,
+		SIMPayload:   sim,
+	})
+	if err != nil {
+		return err
+	}
+	if !resp.GetSuccess() {
+		return errors.New("reaction rejected by phone")
+	}
+	return nil
+}
+
+func (c *Core) MarkRead(ctx context.Context, convID, msgID string) error {
+	cli, err := c.client()
+	if err != nil {
+		return err
+	}
+	return cli.MarkRead(ctx, convID, msgID)
+}
+
+func (c *Core) SetTyping(ctx context.Context, convID string, typing bool) error {
+	cli, err := c.client()
+	if err != nil {
+		return err
+	}
+	var sim *gmproto.SIMPayload
+	if conv, err := c.conversation(ctx, convID); err == nil {
+		sim = conv.simPayload
+	}
+	return cli.SetTyping(ctx, convID, typing, sim)
+}
+
+// DeleteMessage deletes a message on this account's devices only.
+func (c *Core) DeleteMessage(ctx context.Context, msgID string) error {
+	cli, err := c.client()
+	if err != nil {
+		return err
+	}
+	resp, err := cli.DeleteMessage(ctx, msgID)
+	if err != nil {
+		return err
+	}
+	if !resp.GetSuccess() {
+		return errors.New("delete rejected by phone")
+	}
+	return nil
+}
+
+func (c *Core) updateConversation(ctx context.Context, convID string, data *gmproto.UpdateConversationData, action gmproto.ConversationActionStatus) error {
+	cli, err := c.client()
+	if err != nil {
+		return err
+	}
+	data.ConversationID = convID
+	resp, err := cli.UpdateConversation(ctx, &gmproto.UpdateConversationRequest{
+		Data:           &gmproto.UpdateConversationRequest_UpdateData{UpdateData: data},
+		Action:         action,
+		ConversationID: convID,
+	})
+	if err != nil {
+		return err
+	}
+	if !resp.GetSuccess() {
+		return errors.New("update rejected by phone")
+	}
+	return nil
+}
+
+func (c *Core) SetArchived(ctx context.Context, convID string, archived bool) error {
+	st := gmproto.ConversationStatus_ACTIVE
+	if archived {
+		st = gmproto.ConversationStatus_ARCHIVED
+	}
+	return c.updateConversation(ctx, convID, &gmproto.UpdateConversationData{
+		Data: &gmproto.UpdateConversationData_Status{Status: st},
+	}, gmproto.ConversationActionStatus_UNKNOWN_ACTION_STATUS)
+}
+
+func (c *Core) SetMuted(ctx context.Context, convID string, muted bool) error {
+	m := gmproto.ConversationMuteStatus_UNMUTE
+	if muted {
+		m = gmproto.ConversationMuteStatus_MUTE
+	}
+	return c.updateConversation(ctx, convID, &gmproto.UpdateConversationData{
+		Data: &gmproto.UpdateConversationData_Mute{Mute: m},
+	}, gmproto.ConversationActionStatus_UNKNOWN_ACTION_STATUS)
+}
+
+// DownloadMedia fetches and decrypts a media attachment.
+func (c *Core) DownloadMedia(ctx context.Context, m Media, w io.Writer) error {
+	cli, err := c.client()
+	if err != nil {
+		return err
+	}
+	rc, err := cli.DownloadMedia(ctx, m.ID, m.Key)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	_, err = io.Copy(w, rc)
+	return err
+}

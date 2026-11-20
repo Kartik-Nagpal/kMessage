@@ -1,0 +1,136 @@
+package kcore
+
+import (
+	"testing"
+
+	"go.mau.fi/mautrix-gmessages/pkg/libgm"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
+)
+
+func TestParseCookiesFlat(t *testing.T) {
+	c, err := ParseCookies([]byte(`{"SID":"a","HSID":"b","SSID":"c","APISID":"d","SAPISID":"e","OSID":"f"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c["OSID"] != "f" || c["SAPISID"] != "e" {
+		t.Fatalf("unexpected %v", c)
+	}
+}
+
+func TestParseCookiesEditorArray(t *testing.T) {
+	data := `[
+	 {"name":"SID","value":"a","domain":".google.com"},
+	 {"name":"HSID","value":"b","domain":".google.com"},
+	 {"name":"SSID","value":"c","domain":".google.com"},
+	 {"name":"APISID","value":"d","domain":".google.com"},
+	 {"name":"SAPISID","value":"e","domain":".google.com"},
+	 {"name":"OSID","value":"msg","domain":"messages.google.com"},
+	 {"name":"SID","value":"evil","domain":".example.com"}
+	]`
+	c, err := ParseCookies([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c["SID"] != "a" {
+		t.Fatalf("non-google cookie leaked in: %v", c["SID"])
+	}
+	if c["OSID"] != "msg" {
+		t.Fatalf("subdomain cookie missing: %v", c)
+	}
+}
+
+func TestParseCookiesMissing(t *testing.T) {
+	if _, err := ParseCookies([]byte(`{"SID":"a"}`)); err == nil {
+		t.Fatal("expected missing-cookie error")
+	}
+}
+
+func TestSessionStoreRoundTrip(t *testing.T) {
+	s := NewSessionStore(t.TempDir())
+	if _, err := s.Load(); err != ErrNoSession {
+		t.Fatalf("want ErrNoSession, got %v", err)
+	}
+	ad := libgm.NewAuthData()
+	ad.SetCookies(map[string]string{"SID": "x"})
+	if err := s.Save(ad); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Cookies["SID"] != "x" || got.RefreshKey == nil {
+		t.Fatalf("round trip lost data: %+v", got)
+	}
+}
+
+func TestConvertMessage(t *testing.T) {
+	m := convertMessage(&gmproto.Message{
+		MessageID:      "42",
+		ConversationID: "7",
+		ParticipantID:  "3",
+		Timestamp:      1_700_000_000_000_000, // micros
+		Type:           4,
+		TmpID:          "tmp_1",
+		MessageStatus:  &gmproto.MessageStatus{Status: gmproto.MessageStatusType_OUTGOING_DELIVERED},
+		MessageInfo: []*gmproto.MessageInfo{
+			{Data: &gmproto.MessageInfo_MessageContent{MessageContent: &gmproto.MessageContent{Content: "hi"}}},
+			{Data: &gmproto.MessageInfo_MediaContent{MediaContent: &gmproto.MediaContent{MediaID: "m1", MimeType: "image/jpeg"}}},
+		},
+		Reactions:    []*gmproto.ReactionEntry{{Data: &gmproto.ReactionData{Unicode: "❤️"}, ParticipantIDs: []string{"5"}}},
+		ReplyMessage: &gmproto.ReplyMessage{MessageID: "41"},
+	})
+	if m.Text != "hi" || len(m.Media) != 1 || m.Media[0].MimeType != "image/jpeg" {
+		t.Fatalf("content: %+v", m)
+	}
+	if !m.FromMe || m.Status != StatusDelivered || m.Transport != "rcs" {
+		t.Fatalf("status/transport: fromMe=%v status=%s transport=%s", m.FromMe, m.Status, m.Transport)
+	}
+	if m.Timestamp.Year() != 2023 || m.ReplyToID != "41" || m.Reactions[0].Emoji != "❤️" {
+		t.Fatalf("meta: %+v", m)
+	}
+}
+
+func TestConvertStatus(t *testing.T) {
+	cases := map[gmproto.MessageStatusType]MessageStatus{
+		gmproto.MessageStatusType_OUTGOING_COMPLETE:                                    StatusSent,
+		gmproto.MessageStatusType_OUTGOING_DISPLAYED:                                   StatusRead,
+		gmproto.MessageStatusType_INCOMING_COMPLETE:                                    StatusReceived,
+		gmproto.MessageStatusType_MESSAGE_DELETED:                                      StatusDeleted,
+		gmproto.MessageStatusType_MESSAGE_STATUS_TOMBSTONE_PROTOCOL_SWITCH_RCS_TO_E2EE: StatusTombstone,
+	}
+	for in, want := range cases {
+		if got := convertStatus(in); got != want {
+			t.Errorf("%s: got %s want %s", in, got, want)
+		}
+	}
+}
+
+func TestConvertConversation(t *testing.T) {
+	c := convertConversation(&gmproto.Conversation{
+		ConversationID:    "7",
+		Name:              "Alex",
+		Type:              gmproto.ConversationType_RCS,
+		Pinned:            true,
+		Status:            gmproto.ConversationStatus_ARCHIVED,
+		DefaultOutgoingID: "1",
+		LatestMessage:     &gmproto.LatestMessage{DisplayContent: "yo", FromMe: 1},
+		Participants: []*gmproto.Participant{
+			{ID: &gmproto.SmallInfo{ParticipantID: "1", Number: "+15550001"}, IsMe: true},
+			{ID: &gmproto.SmallInfo{ParticipantID: "2", Number: "+15550002"}, FullName: "Alex Doe"},
+		},
+	})
+	if !c.IsRCS || !c.Pinned || !c.Archived || c.Preview != "yo" || !c.PreviewFromMe || len(c.Participants) != 2 {
+		t.Fatalf("%+v", c)
+	}
+}
+
+func TestCursorRoundTrip(t *testing.T) {
+	if fromProtoCursor(nil) != nil || fromProtoCursor(&gmproto.Cursor{}) != nil {
+		t.Fatal("empty cursor should be nil (end of history)")
+	}
+	c := fromProtoCursor(&gmproto.Cursor{LastItemID: "9", LastItemTimestamp: 5})
+	if p := c.proto(); p.LastItemID != "9" || p.LastItemTimestamp != 5 {
+		t.Fatal("round trip")
+	}
+}
