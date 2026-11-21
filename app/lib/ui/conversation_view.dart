@@ -213,11 +213,12 @@ class _Header extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // NOTE: known discoloration issue (see README "Known issues") — postponed.
+    // Same background as the thread below (a different shade read as a
+    // discoloured band); the hairline separator under it marks the edge.
     // Clicking the name opens the chat menu (rename, block, …), like iMessage's "Name ›".
     void menu(Offset at) => showContextMenu(context, position: at, items: conversationMenu(context, conv));
     return Container(
-      color: KColors.sidebar.resolveFrom(context),
+      color: KColors.background.resolveFrom(context),
       padding: const EdgeInsets.symmetric(vertical: 10),
       child: GestureDetector(
         key: const ValueKey('conv-header'),
@@ -915,7 +916,9 @@ class _ComposerState extends State<_Composer> {
                     placeholder: widget.readOnly
                         ? 'Can’t reply to this conversation'
                         : (widget.rcs ? 'RCS Message' : 'Text Message'),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                    // Text starts where the 18px corner radius ends (14px sat a
+                    // hair too far left).
+                    padding: const EdgeInsets.fromLTRB(16, 8, 14, 8),
                     style: KText.body(context),
                     decoration: BoxDecoration(
                       color: KColors.composerFill.resolveFrom(context),

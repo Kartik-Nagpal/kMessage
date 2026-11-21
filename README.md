@@ -191,13 +191,6 @@ Add `-loglevel debug` before the command to see libgm internals, or `-json` for 
 
 ## Known issues (postponed)
 
-- **Discoloration around the contact info header** in the conversation view: the header strip
-  (avatar and name above the messages) is drawn in a different shade from the message area,
-  so it looks like a mismatched band. Likely `_Header` in `app/lib/ui/conversation_view.dart`
-  using `KColors.sidebar` instead of a translucent/blurred bar like iMessage's. Postponed to UI polish.
-- **Composer cursor slightly too far left**: the text cursor in the message box sits a hair left of
-  where it should (likely the `CupertinoTextField` horizontal padding vs. the rounded border).
-  Postponed.
 - **Pinning in kMessage doesn't pin in Google Messages** (postponed feature). libgm has no pin
   action, so pins/unpins made here stay on this device, and later Google syncs don't undo them.
   Google → kMessage pin sync works. To build it, capture the request messages.google.com sends
