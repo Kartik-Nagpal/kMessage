@@ -15,9 +15,12 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_local_notifications: ^23.0.3
+  nativeapi: ^0.6.1
   path: ^1.9.1
   sqlite3: ^3.9.1
   super_sliver_list: ^0.4.1
+  tray_manager: ^0.9.0
+  window_manager: ^0.7.0
 
 dev_dependencies:
   flutter_test:
@@ -27,3 +30,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/

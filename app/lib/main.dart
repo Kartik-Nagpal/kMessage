@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import 'core_bridge/kcore.dart';
 import 'data/db.dart';
+import 'services/desktop_shell.dart';
 import 'services/notifications.dart';
 import 'state/app_state.dart';
 import 'state/settings.dart';
@@ -14,15 +15,19 @@ import 'ui/conversation_view.dart';
 import 'ui/pairing_screen.dart';
 import 'ui/theme.dart';
 
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final core = Kcore.instance;
   final init = await core.init(logLevel: 'debug');
   final db = LocalDb.open(init['dataDir'] as String);
   final state = AppState(core, db,
       hasSession: init['hasSession'] as bool? ?? false, dataDir: init['dataDir'] as String);
-  await Notifier.instance.init(onOpen: state.select);
+  await Notifier.instance.init(onOpen: (convId) {
+    DesktopShell.instance?.show();
+    state.select(convId);
+  });
   runApp(AppScope(state: state, child: const KMessageApp()));
+  DesktopShell.init(state, startHidden: args.contains(hiddenArg));
   state.connect();
 }
 

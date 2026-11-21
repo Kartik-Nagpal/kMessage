@@ -69,4 +69,22 @@ void main() {
     await t.pumpAndSettle();
     expect(state.settings.swipeLeftPrimary, SwipeKind.archive);
   });
+
+  testWidgets('desktop section toggles persist', (t) async {
+    await pump(t);
+    expect(find.text('DESKTOP'), findsOneWidget);
+    expect(state.settings.keepInTray, isTrue);
+    expect(state.settings.startOnLogin, isFalse);
+    await t.tap(find.byType(CupertinoSwitch).at(_switchIndex(t, 'Start on login')));
+    await t.pump();
+    expect(state.settings.startOnLogin, isTrue);
+    expect(AppState(Kcore.instance, db, hasSession: false, dataDir: dir.path).settings.startOnLogin, isTrue);
+  });
+}
+
+/// Index of the switch in the row titled [title].
+int _switchIndex(WidgetTester t, String title) {
+  final row = find.ancestor(of: find.text(title), matching: find.byType(CupertinoListTile));
+  final target = find.descendant(of: row, matching: find.byType(CupertinoSwitch)).evaluate().single;
+  return find.byType(CupertinoSwitch).evaluate().toList().indexOf(target);
 }

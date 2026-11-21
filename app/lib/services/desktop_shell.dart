@@ -1,0 +1,141 @@
+// Desktop integration: tray icon (with an unread dot), closing the window
+// hides it to the tray so notifications keep arriving, and start-on-login
+// (an XDG autostart entry on Linux, the Run key on Windows, via nativeapi).
+// Everything here is best-effort: a desktop without a tray simply keeps the
+// normal close behaviour.
+
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:nativeapi/nativeapi.dart' show LaunchAtLogin;
+import 'package:tray_manager/tray_manager.dart';
+import 'package:window_manager/window_manager.dart';
+
+import '../state/app_state.dart';
+
+/// Launch argument used by the autostart entry: start hidden in the tray.
+const hiddenArg = '--hidden';
+
+class DesktopShell {
+  DesktopShell._(this.state);
+  final AppState state;
+  Window? _window;
+  TrayIcon? _tray;
+  Menu? _menu;
+  bool _unreadShown = false;
+  bool _quitting = false;
+
+  static DesktopShell? instance;
+
+  /// Sets up the tray and window handling. With [startHidden] (launched at
+  /// login) the window is hidden right away, if the tray is available.
+  static DesktopShell? init(AppState state, {bool startHidden = false}) {
+    if (!(Platform.isLinux || Platform.isWindows)) return null;
+    final shell = DesktopShell._(state);
+    try {
+      shell._setUpWindow();
+      shell._setUpTray();
+    } catch (e) {
+      debugPrint('desktop shell unavailable: $e');
+    }
+    shell.applyStartOnLogin();
+    state.addListener(shell._onState);
+    shell._onState();
+    if (startHidden && shell._tray != null && state.settings.keepInTray) shell.hide();
+    return instance = shell;
+  }
+
+  void _setUpWindow() {
+    _window = WindowManager.instance.getCurrent();
+    _window?.addListener((event) {
+      if (event is WindowCloseRequestedEvent && !_quitting && state.settings.keepInTray && _tray != null) {
+        event.request.cancel();
+        hide();
+      }
+    });
+  }
+
+  void _setUpTray() {
+    final tray = TrayIcon.create();
+    if (tray == null) return;
+    tray.icon = ImageAsset.fromAsset('assets/tray.png');
+    tray.setTooltip('kMessage');
+    final menu = Menu.create()!;
+    MenuItem item(String label, VoidCallback onClick) {
+      final i = MenuItem.createWithLabelAndType(label, MenuItemType.normal)!;
+      i.addListener((e) {
+        if (e is MenuItemClickedEvent) onClick();
+      });
+      menu.addItem(i);
+      return i;
+    }
+
+    item('Show kMessage', show);
+    menu.addSeparator();
+    item('Quit', quit);
+    tray.setContextMenu(menu);
+    tray.setContextMenuTrigger(ContextMenuTrigger.rightClicked);
+    tray.addListener((e) {
+      if (e is TrayIconClickedEvent || e is TrayIconDoubleClickedEvent) show(); // not sent on Linux
+    });
+    tray.setVisible(true);
+    _tray = tray;
+    _menu = menu;
+  }
+
+  int _unreadCount() =>
+      [...state.pinnedConversations, ...state.conversations].where((c) => state.isUnread(c) && !state.isMuted(c.id)).length;
+
+  void _onState() {
+    final tray = _tray;
+    if (tray == null) return;
+    final n = _unreadCount();
+    tray.setTooltip(n == 0 ? 'kMessage' : 'kMessage — $n unread');
+    if ((n > 0) != _unreadShown) {
+      _unreadShown = n > 0;
+      tray.icon = ImageAsset.fromAsset(_unreadShown ? 'assets/tray_unread.png' : 'assets/tray.png');
+    }
+  }
+
+  void show() {
+    _window
+      ?..show()
+      ..focus();
+    state.focused = true;
+    state.onFocus();
+  }
+
+  void hide() {
+    _window?.hide();
+    state.focused = false; // notify even for the open chat while hidden
+  }
+
+  Future<void> quit() async {
+    _quitting = true;
+    try {
+      await state.core.call('disconnect');
+    } catch (_) {}
+    _tray?.setVisible(false);
+    _tray?.dispose();
+    _menu?.dispose();
+    exit(0);
+  }
+
+  /// Adds or removes the login autostart entry to match the setting.
+  void applyStartOnLogin() {
+    try {
+      if (!LaunchAtLogin.isSupported()) return;
+      final l = LaunchAtLogin.createWithIdAndDisplayName('kmessage', 'kMessage');
+      if (l == null) return;
+      if (state.settings.startOnLogin) {
+        l.setProgram(Platform.resolvedExecutable, const [hiddenArg]);
+        if (!l.isEnabled || l.executablePath != Platform.resolvedExecutable) l.enable();
+      } else if (l.isEnabled) {
+        l.disable();
+      }
+      l.dispose();
+    } catch (e) {
+      debugPrint('start on login unavailable: $e');
+    }
+  }
+}

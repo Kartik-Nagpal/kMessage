@@ -1,5 +1,6 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 
+import '../services/desktop_shell.dart';
 import '../state/settings.dart';
 import 'app_scope.dart';
 import 'context_menu.dart';
@@ -149,6 +150,24 @@ class _SettingsPageState extends State<SettingsPage> {
                       title: const Text('Send typing indicators'),
                       subtitle: const Text('RCS chats only'),
                       trailing: sw(st.sendTypingIndicators, (v) => set(st.copyWith(sendTypingIndicators: v))),
+                    ),
+                  ],
+                ),
+                CupertinoListSection.insetGrouped(
+                  header: const Text('DESKTOP'),
+                  children: [
+                    CupertinoListTile(
+                      title: const Text('Keep running in tray'),
+                      subtitle: const Text('Closing the window hides it; notifications keep coming'),
+                      trailing: sw(st.keepInTray, (v) => set(st.copyWith(keepInTray: v))),
+                    ),
+                    CupertinoListTile(
+                      title: const Text('Start on login'),
+                      subtitle: const Text('Opens hidden in the tray'),
+                      trailing: sw(st.startOnLogin, (v) {
+                        set(st.copyWith(startOnLogin: v));
+                        DesktopShell.instance?.applyStartOnLogin();
+                      }),
                     ),
                   ],
                 ),

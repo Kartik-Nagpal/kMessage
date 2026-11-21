@@ -31,6 +31,8 @@ class Settings {
     this.enterToSend = true,
     this.sendTypingIndicators = true,
     this.backfill = true,
+    this.keepInTray = true,
+    this.startOnLogin = false,
     this.notifications = true,
     this.notificationPreview = true,
     this.notificationSound = true,
@@ -49,6 +51,12 @@ class Settings {
 
   /// Download full message history in the background (powers search).
   final bool backfill;
+
+  /// Closing the window hides it to the tray (keeps notifications coming).
+  final bool keepInTray;
+
+  /// Launch (hidden in the tray) when you log in.
+  final bool startOnLogin;
   final bool notifications;
   final bool notificationPreview; // show message text in the notification
   final bool notificationSound;
@@ -68,6 +76,8 @@ class Settings {
     bool? enterToSend,
     bool? sendTypingIndicators,
     bool? backfill,
+    bool? keepInTray,
+    bool? startOnLogin,
     bool? notifications,
     bool? notificationPreview,
     bool? notificationSound,
@@ -84,6 +94,8 @@ class Settings {
         enterToSend: enterToSend ?? this.enterToSend,
         sendTypingIndicators: sendTypingIndicators ?? this.sendTypingIndicators,
         backfill: backfill ?? this.backfill,
+        keepInTray: keepInTray ?? this.keepInTray,
+        startOnLogin: startOnLogin ?? this.startOnLogin,
         notifications: notifications ?? this.notifications,
         notificationPreview: notificationPreview ?? this.notificationPreview,
         notificationSound: notificationSound ?? this.notificationSound,
@@ -101,6 +113,8 @@ class Settings {
         'enterToSend': enterToSend,
         'sendTypingIndicators': sendTypingIndicators,
         'backfill': backfill,
+        'keepInTray': keepInTray,
+        'startOnLogin': startOnLogin,
         'notifications': notifications,
         'notificationPreview': notificationPreview,
         'notificationSound': notificationSound,
@@ -123,6 +137,8 @@ class Settings {
       enterToSend: j['enterToSend'] as bool? ?? d.enterToSend,
       sendTypingIndicators: j['sendTypingIndicators'] as bool? ?? d.sendTypingIndicators,
       backfill: j['backfill'] as bool? ?? d.backfill,
+      keepInTray: j['keepInTray'] as bool? ?? d.keepInTray,
+      startOnLogin: j['startOnLogin'] as bool? ?? d.startOnLogin,
       notifications: j['notifications'] as bool? ?? d.notifications,
       notificationPreview: j['notificationPreview'] as bool? ?? d.notificationPreview,
       notificationSound: j['notificationSound'] as bool? ?? d.notificationSound,
