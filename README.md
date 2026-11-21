@@ -87,6 +87,8 @@ Measured on the real account (2026-11-20):
 | Per request | ~350 ms median (560 ms max) for 50 messages, plus a 300 ms pause → ~50–75 msg/s |
 | Restart catch-up | 25 s, 5 requests (only chats with new messages are fetched) |
 | Local cache | ~71 MB SQLite including the search index |
+| Search speed | 3–22 ms per query (2+ characters) over 150,845 messages |
+| Open oldest hit | ~0.45 s for the oldest message in a 69,669-message chat |
 
 The phone reports no per-chat message total (`total=0`), so progress is counted in chats, and
 an empty page right after a full one is re-requested once before a chat is marked complete

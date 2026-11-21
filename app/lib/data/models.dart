@@ -46,7 +46,7 @@ class Conversation {
     }
     return '';
   }
-  DateTime get lastMessageAt => _ts(json['lastMessageAt']);
+  late final DateTime lastMessageAt = _ts(json['lastMessageAt']);
   String get lastMessageId => json['lastMessageId'] as String? ?? '';
   String get preview => json['preview'] as String? ?? '';
   bool get previewFromMe => json['previewFromMe'] as bool? ?? false;
@@ -99,7 +99,7 @@ class Message {
   String get senderId => json['senderId'] as String? ?? '';
   String get senderName => json['senderName'] as String? ?? '';
   bool get fromMe => json['fromMe'] as bool? ?? false;
-  DateTime get timestamp => _ts(json['timestamp']);
+  late final DateTime timestamp = _ts(json['timestamp']); // parsed once (sorting 70k messages)
   String get text => json['text'] as String? ?? '';
   String get tmpId => json['tmpId'] as String? ?? '';
   String get replyToId => json['replyToId'] as String? ?? '';
