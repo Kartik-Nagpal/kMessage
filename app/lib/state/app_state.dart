@@ -636,6 +636,11 @@ class AppState extends ChangeNotifier {
   static const scheduleGrace = Duration(minutes: 10);
 
   late final List<ScheduledMessage> _scheduled = db.scheduled();
+
+  /// When this process started: anything due before it came due while
+  /// kMessage wasn't running, so it always waits for review.
+  @visibleForTesting
+  DateTime startedAt = DateTime.now();
   final Set<int> _overdue = {};
   Timer? _schedTimer;
 
@@ -682,8 +687,23 @@ class AppState extends ChangeNotifier {
   Future<void> sendScheduledNow(int id) async {
     final m = _scheduled.where((m) => m.id == id).firstOrNull;
     if (m == null) return;
-    cancelScheduled(id);
-    await sendText(m.convId, m.text);
+    _scheduled.removeWhere((x) => x.id == id);
+    _overdue.remove(id);
+    // Another kMessage process may have claimed it already.
+    if (!db.claimScheduled(id)) {
+      notifyListeners();
+      return;
+    }
+    notifyListeners();
+    if (!await sendText(m.convId, m.text)) {
+      // Failed: keep it for review instead of losing it.
+      final back = db.addScheduled(m.convId, m.text, m.sendAt);
+      _scheduled
+        ..add(back)
+        ..sort((a, b) => a.sendAt.compareTo(b.sendAt));
+      _overdue.add(back.id);
+      notifyListeners();
+    }
   }
 
   /// Sends what is due (within the grace period); flags older items overdue.
@@ -693,7 +713,7 @@ class AppState extends ChangeNotifier {
     var changed = false;
     for (final m in List.of(_scheduled)) {
       if (_overdue.contains(m.id) || m.sendAt.isAfter(t)) continue;
-      if (t.difference(m.sendAt) > scheduleGrace) {
+      if (m.sendAt.isBefore(startedAt) || t.difference(m.sendAt) > scheduleGrace) {
         _overdue.add(m.id);
         changed = true;
       } else if (conn == ConnState.connected) {
@@ -733,7 +753,7 @@ class AppState extends ChangeNotifier {
       out.add(c);
     }
 
-    final convs = _convs.values.where((c) => !c.deleted).toList()
+    final convs = _convs.values.where((c) => !c.deleted && !c.blocked).toList()
       ..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
     for (final c in convs) {
       for (final p in c.participants) {
@@ -909,9 +929,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> sendText(String convId, String text) async {
+  /// Sends a message; returns whether the phone accepted it.
+  Future<bool> sendText(String convId, String text) async {
     text = text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty) return false;
     final t = _threads.putIfAbsent(convId, () => Thread(convId));
     // Temporary local id until kcore returns the real tmpId.
     final localId = 'local-${DateTime.now().microsecondsSinceEpoch}';
@@ -924,12 +945,15 @@ class AppState extends ChangeNotifier {
       final tmpId = res['tmpId'] as String;
       final i = t.messages.indexWhere((m) => m.id == localId);
       if (i >= 0) t.messages[i] = Message.pending(tmpId: tmpId, convId: convId, text: text);
+      notifyListeners();
+      return true;
     } on KcoreException catch (e) {
       final i = t.messages.indexWhere((m) => m.id == localId);
       if (i >= 0) t.messages[i] = Message({...t.messages[i].json, 'status': 'failed'});
       _error(e);
+      notifyListeners();
+      return false;
     }
-    notifyListeners();
   }
 
   void setTyping(String convId, bool typing) {

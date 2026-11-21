@@ -3,6 +3,7 @@ package kcore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
@@ -64,6 +65,30 @@ func (c *Core) ListTopContacts(ctx context.Context) ([]Contact, error) {
 	return convertContacts(resp.GetContacts()), nil
 }
 
+// CleanPhoneNumber strips formatting ("+1 (555) 123-4567" → "+15551234567"),
+// keeping a leading +. Anything other than digits, spaces and ()-./ is an error,
+// so a typo can't start a chat with the wrong number.
+func CleanPhoneNumber(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	var b strings.Builder
+	for i, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+			b.WriteRune(r)
+		case r == '+' && i == 0:
+			b.WriteRune(r)
+		case strings.ContainsRune(" ()-./", r):
+		default:
+			return "", fmt.Errorf("not a phone number: %q", s)
+		}
+	}
+	out := b.String()
+	if len(strings.TrimPrefix(out, "+")) < 3 {
+		return "", fmt.Errorf("not a phone number: %q", s)
+	}
+	return out, nil
+}
+
 // ErrNoRecipients is returned when starting a conversation with no numbers.
 var ErrNoRecipients = errors.New("no recipients")
 
@@ -77,10 +102,12 @@ func (c *Core) GetOrCreateConversation(ctx context.Context, numbers []string, gr
 		return nil, err
 	}
 	req := &gmproto.GetOrCreateConversationRequest{}
-	for _, n := range numbers {
-		if n = strings.TrimSpace(n); n != "" {
-			req.Numbers = append(req.Numbers, &gmproto.ContactNumber{MysteriousInt: 2, Number: n, Number2: n})
+	for _, raw := range numbers {
+		n, err := CleanPhoneNumber(raw)
+		if err != nil {
+			return nil, err
 		}
+		req.Numbers = append(req.Numbers, &gmproto.ContactNumber{MysteriousInt: 2, Number: n, Number2: n})
 	}
 	if len(req.Numbers) == 0 {
 		return nil, ErrNoRecipients

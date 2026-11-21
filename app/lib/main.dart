@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -5,6 +7,7 @@ import 'core_bridge/kcore.dart';
 import 'data/db.dart';
 import 'services/desktop_shell.dart';
 import 'services/notifications.dart';
+import 'services/single_instance.dart';
 import 'state/app_state.dart';
 import 'state/settings.dart';
 import 'ui/app_scope.dart';
@@ -19,7 +22,13 @@ Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final core = Kcore.instance;
   final init = await core.init(logLevel: 'debug');
-  final db = LocalDb.open(init['dataDir'] as String);
+  final dataDir = init['dataDir'] as String;
+  if (!SingleInstance.acquire(dataDir)) {
+    // Already running (maybe hidden in the tray): bring that window back.
+    SingleInstance.requestShow(dataDir);
+    exit(0);
+  }
+  final db = LocalDb.open(dataDir);
   final state = AppState(core, db,
       hasSession: init['hasSession'] as bool? ?? false, dataDir: init['dataDir'] as String);
   await Notifier.instance.init(onOpen: (convId) {
@@ -28,6 +37,7 @@ Future<void> main(List<String> args) async {
   });
   runApp(AppScope(state: state, child: const KMessageApp()));
   DesktopShell.init(state, startHidden: args.contains(hiddenArg));
+  SingleInstance.listenForShow(dataDir, () => DesktopShell.instance?.show());
   state.connect();
 }
 

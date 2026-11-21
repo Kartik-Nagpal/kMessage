@@ -134,3 +134,20 @@ func TestCursorRoundTrip(t *testing.T) {
 		t.Fatal("round trip")
 	}
 }
+
+func TestCleanPhoneNumber(t *testing.T) {
+	for in, want := range map[string]string{
+		"+1 (555) 123-4567": "+15551234567",
+		" 555.333.0003 ":    "5553330003",
+		"611":               "611",
+	} {
+		if got, err := CleanPhoneNumber(in); err != nil || got != want {
+			t.Errorf("CleanPhoneNumber(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "12", "555-CALL-NOW", "1+2", "bob"} {
+		if _, err := CleanPhoneNumber(bad); err == nil {
+			t.Errorf("CleanPhoneNumber(%q) should fail", bad)
+		}
+	}
+}

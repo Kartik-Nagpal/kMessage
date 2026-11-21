@@ -101,6 +101,13 @@ class LocalDb {
 
   void deleteScheduled(int id) => _db.execute('DELETE FROM scheduled WHERE id = ?', [id]);
 
+  /// Atomically takes a scheduled message for sending: true only for the one
+  /// caller (process) that actually removed the row.
+  bool claimScheduled(int id) {
+    _db.execute('DELETE FROM scheduled WHERE id = ?', [id]);
+    return _db.updatedRows == 1;
+  }
+
   /// Bumped on every message write, so callers can cache query results.
   int messageWrites = 0;
 

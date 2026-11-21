@@ -45,12 +45,16 @@ void main() {
   test('sends when due (while connected), never early, and persists across restarts', () async {
     final core = FakeCore();
     final now = DateTime(2026, 11, 21, 9, 0);
-    final s = AppState(core, db, hasSession: false, dataDir: dir.path)..conn = ConnState.connected;
+    final s = AppState(core, db, hasSession: false, dataDir: dir.path)
+      ..conn = ConnState.connected
+      ..startedAt = now;
     s.scheduleText('c', 'good morning', now.add(const Duration(minutes: 5)));
     await s.runScheduler(now: now);
     expect(core.sent, isEmpty);
 
-    final restarted = AppState(core, db, hasSession: false, dataDir: dir.path)..conn = ConnState.connected;
+    final restarted = AppState(core, db, hasSession: false, dataDir: dir.path)
+      ..conn = ConnState.connected
+      ..startedAt = now.add(const Duration(minutes: 1)); // restarted before it came due
     expect(restarted.scheduledFor('c').single.text, 'good morning');
     await restarted.runScheduler(now: now.add(const Duration(minutes: 6)));
     expect(core.sent, ['good morning']);
@@ -61,7 +65,7 @@ void main() {
   test('waits while offline; long-overdue messages are held for review, not sent', () async {
     final core = FakeCore();
     final now = DateTime(2026, 11, 21, 9, 0);
-    final s = AppState(core, db, hasSession: false, dataDir: dir.path);
+    final s = AppState(core, db, hasSession: false, dataDir: dir.path)..startedAt = now;
     s.scheduleText('c', 'soon', now.add(const Duration(minutes: 1)));
     s.scheduleText('c', 'yesterday', now.subtract(const Duration(days: 1)));
     await s.runScheduler(now: now.add(const Duration(minutes: 2))); // disconnected
@@ -150,4 +154,76 @@ void main() {
     expect(core.sent, isEmpty);
     expect(find.text('see you at 9'), findsOneWidget, reason: 'shown as a scheduled bubble, composer cleared');
   });
+
+  test('anything due before launch waits for review, even if only minutes late', () async {
+    final core = FakeCore();
+    final launch = DateTime(2026, 11, 21, 9, 0);
+    db.addScheduled('c', 'while closed', launch.subtract(const Duration(minutes: 2)));
+    final s = AppState(core, db, hasSession: false, dataDir: dir.path)
+      ..conn = ConnState.connected
+      ..startedAt = launch;
+    await s.runScheduler(now: launch.add(const Duration(seconds: 5)));
+    expect(core.sent, isEmpty);
+    expect(s.overdueScheduled.single.text, 'while closed');
+  });
+
+  test('two kMessage processes on one database send a due message once', () async {
+    final core1 = FakeCore(), core2 = FakeCore();
+    final now = DateTime(2026, 11, 21, 9, 0);
+    final a = AppState(core1, db, hasSession: false, dataDir: dir.path)
+      ..conn = ConnState.connected
+      ..startedAt = now;
+    a.scheduleText('c', 'once', now.add(const Duration(minutes: 1)));
+    final b = AppState(core2, db, hasSession: false, dataDir: dir.path)
+      ..conn = ConnState.connected
+      ..startedAt = now;
+    final due = now.add(const Duration(minutes: 2));
+    await Future.wait([a.runScheduler(now: due), b.runScheduler(now: due)]);
+    expect([...core1.sent, ...core2.sent], ['once']);
+  });
+
+  test('a failed scheduled send goes back to the review list', () async {
+    final core = FailingCore();
+    final now = DateTime(2026, 11, 21, 9, 0);
+    final s = AppState(core, db, hasSession: false, dataDir: dir.path)
+      ..conn = ConnState.connected
+      ..startedAt = now;
+    s.scheduleText('c', 'important', now.add(const Duration(minutes: 1)));
+    await s.runScheduler(now: now.add(const Duration(minutes: 2)));
+    expect(s.overdueScheduled.single.text, 'important');
+    expect(db.scheduled().single.text, 'important', reason: 'kept on disk too');
+  });
+
+  testWidgets('Send Later dialog fits at 140% text', (t) async {
+    final s = AppState(FakeCore(), db, hasSession: false, dataDir: dir.path);
+    await s.select('c');
+    t.view.physicalSize = const Size(900, 800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(AppScope(
+      state: s,
+      child: CupertinoApp(
+        builder: (c, child) =>
+            MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: const TextScaler.linear(1.4)), child: child!),
+        home: const CupertinoPageScaffold(child: ConversationView(convId: 'c')),
+      ),
+    ));
+    await t.pump();
+    await t.enterText(find.byType(CupertinoTextField).last, 'x');
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('send-button')), buttons: kSecondaryMouseButton);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Send Later…'));
+    await t.pumpAndSettle();
+    expect(find.byKey(const ValueKey('send-later-picker')), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+}
+
+class FailingCore extends FakeCore {
+  @override
+  Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async {
+    if (method == 'sendText') throw KcoreException(method, 'phone not responding');
+    return super.call(method, params);
+  }
 }
