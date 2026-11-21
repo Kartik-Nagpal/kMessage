@@ -510,6 +510,7 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------- lifecycle
 
   Future<void> connect() async {
+    _startScheduler();
     if (!hasSession) return;
     conn = ConnState.connecting;
     notifyListeners();
@@ -623,6 +624,88 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     });
     await select(convId);
+  }
+
+  // ---------------------------------------------------------------- scheduled
+  // The protocol can't schedule, so kMessage sends these itself, only while
+  // running and connected. Anything that came due long ago (app closed or
+  // offline) is never sent silently: it waits in [overdueScheduled] for the
+  // user to choose "send now" or "discard".
+
+  /// How late a message may still go out automatically.
+  static const scheduleGrace = Duration(minutes: 10);
+
+  late final List<ScheduledMessage> _scheduled = db.scheduled();
+  final Set<int> _overdue = {};
+  Timer? _schedTimer;
+
+  List<ScheduledMessage> scheduledFor(String convId) =>
+      [for (final m in _scheduled) if (m.convId == convId && !_overdue.contains(m.id)) m];
+
+  List<ScheduledMessage> get overdueScheduled => [for (final m in _scheduled) if (_overdue.contains(m.id)) m];
+
+  void scheduleText(String convId, String text, DateTime at) {
+    text = text.trim();
+    if (text.isEmpty) return;
+    _scheduled
+      ..add(db.addScheduled(convId, text, at))
+      ..sort((a, b) => a.sendAt.compareTo(b.sendAt));
+    notifyListeners();
+  }
+
+  final Map<String, String> _composerPrefill = {};
+
+  /// Text to put back in a chat's composer (Edit on a scheduled message).
+  String? takeComposerPrefill(String convId) => _composerPrefill.remove(convId);
+
+  void editScheduled(int id) {
+    final m = _scheduled.where((m) => m.id == id).firstOrNull;
+    if (m == null) return;
+    _composerPrefill[m.convId] = m.text;
+    cancelScheduled(id);
+  }
+
+  /// Sends or discards every overdue scheduled message.
+  Future<void> resolveOverdue({required bool send}) async {
+    for (final m in overdueScheduled) {
+      send ? await sendScheduledNow(m.id) : cancelScheduled(m.id);
+    }
+  }
+
+  void cancelScheduled(int id) {
+    _scheduled.removeWhere((m) => m.id == id);
+    _overdue.remove(id);
+    db.deleteScheduled(id);
+    notifyListeners();
+  }
+
+  Future<void> sendScheduledNow(int id) async {
+    final m = _scheduled.where((m) => m.id == id).firstOrNull;
+    if (m == null) return;
+    cancelScheduled(id);
+    await sendText(m.convId, m.text);
+  }
+
+  /// Sends what is due (within the grace period); flags older items overdue.
+  @visibleForTesting
+  Future<void> runScheduler({DateTime? now}) async {
+    final t = now ?? DateTime.now();
+    var changed = false;
+    for (final m in List.of(_scheduled)) {
+      if (_overdue.contains(m.id) || m.sendAt.isAfter(t)) continue;
+      if (t.difference(m.sendAt) > scheduleGrace) {
+        _overdue.add(m.id);
+        changed = true;
+      } else if (conn == ConnState.connected) {
+        await sendScheduledNow(m.id);
+      }
+    }
+    if (changed) notifyListeners();
+  }
+
+  void _startScheduler() {
+    _schedTimer ??= Timer.periodic(const Duration(seconds: 30), (_) => runScheduler());
+    unawaited(runScheduler());
   }
 
   // ------------------------------------------------------------------ compose
@@ -971,6 +1054,7 @@ class AppState extends ChangeNotifier {
     backfill.stop();
     avatars.dispose();
     _highlightTimer?.cancel();
+    _schedTimer?.cancel();
     super.dispose();
   }
 }

@@ -103,6 +103,12 @@ through the phone's whole archive folder (cached locally, so it opens instantly 
 Right-click or swipe a chat there to **Unarchive** it; archived rows always offer Unarchive on
 swipe-left, whatever the swipe settings. `‹` returns to Messages.
 
+**Send later**: right-click (or long-press) the send button → **Send Later…** and pick a time.
+The message shows as a dimmed bubble ("only while kMessage is running"); click it to Send Now,
+Edit or Delete. The protocol can't schedule, so kMessage sends it itself while running and
+connected. Anything more than 10 minutes overdue (kMessage was closed or offline) is never sent
+silently: a banner asks you to **Send Now** or **Discard**.
+
 **Chat menu & rename**: click the name at the top of a conversation for the chat menu (same as
 right-clicking the row). RCS groups get **Rename Group…**.
 

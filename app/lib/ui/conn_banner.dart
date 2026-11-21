@@ -35,6 +35,21 @@ class ConnBanner extends StatelessWidget {
                   style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 12, fontWeight: FontWeight.w600)),
             ),
           ),
+        if (s.overdueScheduled.isNotEmpty)
+          GestureDetector(
+            key: const ValueKey('overdue-banner'),
+            onTap: () => reviewOverdue(context),
+            child: Container(
+              width: double.infinity,
+              color: const Color(0xFF5E5CE6),
+              padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 12),
+              child: Text(
+                  '${s.overdueScheduled.length} scheduled message${s.overdueScheduled.length == 1 ? '' : 's'} '
+                  'weren’t sent while kMessage was closed — click to review',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 12, fontWeight: FontWeight.w600)),
+            ),
+          ),
         if (error != null)
           GestureDetector(
             onTap: s.clearError,
@@ -52,4 +67,29 @@ class ConnBanner extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Lists overdue scheduled messages and asks: send now, or discard.
+Future<void> reviewOverdue(BuildContext context) async {
+  final s = AppScope.read(context);
+  final items = s.overdueScheduled;
+  final send = await showCupertinoDialog<bool>(
+    context: context,
+    barrierDismissible: true,
+    builder: (ctx) => CupertinoAlertDialog(
+      title: const Text('Scheduled messages not sent'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        const Text('These came due while kMessage wasn’t running.'),
+        const SizedBox(height: 8),
+        for (final m in items)
+          Text('${s.conversation(m.convId)?.name ?? 'Unknown chat'}: “${m.text}”',
+              maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.left),
+      ]),
+      actions: [
+        CupertinoDialogAction(isDestructiveAction: true, onPressed: () => Navigator.pop(ctx, false), child: const Text('Discard')),
+        CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(ctx, true), child: const Text('Send Now')),
+      ],
+    ),
+  );
+  if (send != null) await s.resolveOverdue(send: send);
 }

@@ -63,8 +63,43 @@ class LocalDb {
         COMMIT;
       ''');
     }
+    if (version < 3) {
+      // Local scheduled send (the protocol can't schedule).
+      db.execute('''
+        CREATE TABLE scheduled (
+          id         INTEGER PRIMARY KEY AUTOINCREMENT,
+          conv_id    TEXT NOT NULL,
+          text       TEXT NOT NULL,
+          media_path TEXT,
+          send_at    INTEGER NOT NULL, -- ms since epoch
+          created_at INTEGER NOT NULL
+        );
+        PRAGMA user_version = 3;
+      ''');
+    }
     return LocalDb._(db);
   }
+
+  // ------------------------------------------------------------ scheduled
+
+  ScheduledMessage addScheduled(String convId, String text, DateTime sendAt) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _db.execute('INSERT INTO scheduled(conv_id, text, send_at, created_at) VALUES (?, ?, ?, ?)',
+        [convId, text, sendAt.millisecondsSinceEpoch, now]);
+    return ScheduledMessage(id: _db.lastInsertRowId, convId: convId, text: text, sendAt: sendAt);
+  }
+
+  List<ScheduledMessage> scheduled() => [
+        for (final r in _db.select('SELECT id, conv_id, text, send_at FROM scheduled ORDER BY send_at'))
+          ScheduledMessage(
+            id: r['id'] as int,
+            convId: r['conv_id'] as String,
+            text: r['text'] as String,
+            sendAt: DateTime.fromMillisecondsSinceEpoch(r['send_at'] as int),
+          )
+      ];
+
+  void deleteScheduled(int id) => _db.execute('DELETE FROM scheduled WHERE id = ?', [id]);
 
   /// Bumped on every message write, so callers can cache query results.
   int messageWrites = 0;

@@ -146,3 +146,12 @@ class Contact {
 
   String get key => normalize(number);
 }
+
+/// A message kMessage will send later (only while it is running).
+class ScheduledMessage {
+  ScheduledMessage({required this.id, required this.convId, required this.text, required this.sendAt});
+  final int id;
+  final String convId;
+  final String text;
+  final DateTime sendAt;
+}
