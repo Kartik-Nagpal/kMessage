@@ -40,7 +40,7 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 |---|---|---|
 | Chat row | swipe left | Delete (red) · Hide Alerts (purple) by default; full swipe fires the first |
 | Chat row | swipe right | Read / Unread (blue) by default |
-| Chat row or pin | right-click | Pin/Unpin · Mark Read/Unread · Hide Alerts · Archive/Unarchive · Delete |
+| Chat row or pin | right-click | Pin/Unpin · Mark Read/Unread · Hide Alerts · Archive/Unarchive · Block/Unblock · Delete |
 | Pin | long-press and drag onto another pin | reorder |
 | Message | swipe right | reply (RCS chats only; SMS/MMS can't carry replies) |
 | Thread | swipe left | reveal timestamps |
@@ -91,7 +91,11 @@ tinted with the phone's contact colour, otherwise).
 **Archived chats**: the archive-box button next to the gear opens the Archived view, which pages
 through the phone's whole archive folder (cached locally, so it opens instantly next time).
 Right-click or swipe a chat there to **Unarchive** it; archived rows always offer Unarchive on
-swipe-left, whatever the swipe settings. `‹` returns to Messages. From the CLI:
+swipe-left, whatever the swipe settings. `‹` returns to Messages.
+
+**Block / Spam**: right-click a chat → **Block…** (optionally "Block and Report Spam"); the chat
+moves to **Spam & Blocked**, reached from the top of the Archived view, where right-click or
+swipe offers **Unblock**. From the CLI:
 `./bin/kcli list -folder archive -all`.
 
 **Pins** sync from Google Messages: on every connect, chats pinned on the phone are pinned here

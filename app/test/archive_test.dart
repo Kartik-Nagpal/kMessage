@@ -28,6 +28,13 @@ class FakeCore extends Kcore {
     calls.add({'method': method, ...params});
     switch (method) {
       case 'listConversationsPage':
+        if (params['folder'] == 'spam') {
+          return {
+            'conversations': [
+              {...convJson('s1', minutesAgo: 3), 'blocked': true},
+            ],
+          };
+        }
         final start = params['cursor'] == null ? 0 : int.parse((params['cursor'] as Map)['lastItemId'] as String);
         final end = (start + (params['count'] as int)).clamp(0, archive.length);
         return {
@@ -35,6 +42,7 @@ class FakeCore extends Kcore {
           if (end < archive.length) 'next': {'lastItemId': '$end', 'lastItemTimestamp': 0},
         };
       case 'setArchived':
+      case 'setBlocked':
         return null;
     }
     throw KcoreException(method, 'unexpected');
@@ -115,6 +123,55 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Messages'), findsOneWidget);
     expect(find.text('Conv a0'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  test('blocking moves a chat out of the inbox into Spam & Blocked; unblocking returns it', () async {
+    final core = FakeCore();
+    final s = AppState(core, db, hasSession: false, dataDir: dir.path);
+    s.togglePin('inbox1');
+    s.selectedId = 'inbox1';
+    await s.setBlocked('inbox1', true, report: true);
+    expect(core.calls.last, {'method': 'setBlocked', 'convId': 'inbox1', 'blocked': true, 'report': true});
+    expect(s.conversations, isEmpty);
+    expect(s.pinnedConversations, isEmpty, reason: 'blocked chats lose their pin');
+    expect(s.selectedId, isNull);
+    expect(s.blockedConversations.single.id, 'inbox1');
+
+    s.setFolder(SidebarFolder.spam);
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    expect(s.navigationOrder.toSet(), {'inbox1', 's1'});
+
+    await s.setBlocked('inbox1', false);
+    expect(s.conversations.single.id, 'inbox1');
+  });
+
+  testWidgets('Archived view links to Spam & Blocked, which offers Unblock', (t) async {
+    final core = FakeCore();
+    final s = AppState(core, db, hasSession: false, dataDir: dir.path);
+    t.view.physicalSize = const Size(360, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(AppScope(
+      state: s,
+      child: CupertinoApp(home: CupertinoPageScaffold(child: ChatList(onOpen: s.select))),
+    ));
+    await t.tap(find.byKey(const ValueKey('archived-button')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('spam-entry')));
+    await t.pumpAndSettle();
+    expect(find.text('Spam & Blocked'), findsOneWidget);
+    expect(find.text('Conv s1'), findsOneWidget);
+    await t.tap(find.text('Conv s1'), buttons: kSecondaryMouseButton);
+    await t.pumpAndSettle();
+    expect(find.text('Archive'), findsNothing);
+    await t.tap(find.text('Unblock'));
+    await t.pumpAndSettle();
+    expect(find.text('Conv s1'), findsNothing);
+    await t.tap(find.byIcon(CupertinoIcons.chevron_back));
+    await t.pumpAndSettle();
+    expect(find.text('Archived'), findsOneWidget, reason: 'back from spam goes to Archived');
     expect(t.takeException(), isNull);
   });
 }

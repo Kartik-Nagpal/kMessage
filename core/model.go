@@ -29,6 +29,7 @@ type Conversation struct {
 	Unread         bool          `json:"unread"`
 	Pinned         bool          `json:"pinned"` // Google-side pin (read-only); seeds local pins
 	Archived       bool          `json:"archived"`
+	Blocked        bool          `json:"blocked,omitempty"` // in the phone's spam/blocked folder
 	Deleted        bool          `json:"deleted,omitempty"`
 	ReadOnly       bool          `json:"readOnly,omitempty"`
 	LastMessageAt  time.Time     `json:"lastMessageAt"`
@@ -102,7 +103,8 @@ func convertConversation(c *gmproto.Conversation) *Conversation {
 		IsRCS:          c.GetType() == gmproto.ConversationType_RCS,
 		Unread:         c.GetUnread(),
 		Pinned:         c.GetPinned(),
-		Archived:       c.GetStatus() == gmproto.ConversationStatus_ARCHIVED,
+		Archived:       c.GetStatus() == gmproto.ConversationStatus_ARCHIVED || c.GetStatus() == gmproto.ConversationStatus_KEEP_ARCHIVED,
+		Blocked:        c.GetStatus() == gmproto.ConversationStatus_SPAM_FOLDER || c.GetStatus() == gmproto.ConversationStatus_BLOCKED_FOLDER,
 		Deleted:        c.GetStatus() == gmproto.ConversationStatus_DELETED,
 		ReadOnly:       c.GetReadOnly(),
 		LastMessageAt:  time.UnixMicro(c.GetLastMessageTimestamp()),

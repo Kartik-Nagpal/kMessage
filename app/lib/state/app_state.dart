@@ -396,42 +396,59 @@ class AppState extends ChangeNotifier {
   final Map<String, DateTime> _typing = {}; // convId -> typing expiry
   String? selectedId;
 
-  /// Main list: everything not archived, deleted, or pinned (pins show in the grid).
+  /// Main list: everything not archived, blocked, deleted, or pinned (pins show in the grid).
   List<Conversation> get conversations {
-    final list = _convs.values.where((c) => !c.archived && !c.deleted && !_pins.contains(c.id)).toList()
+    final list = _convs.values
+        .where((c) => !c.archived && !c.blocked && !c.deleted && !_pins.contains(c.id))
+        .toList()
       ..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
     return list;
   }
 
   /// Archived chats, newest first (shown in the sidebar's Archived view).
-  List<Conversation> get archivedConversations {
-    final list = _convs.values.where((c) => c.archived && !c.deleted).toList()
-      ..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
-    return list;
-  }
+  List<Conversation> get archivedConversations => _sorted((c) => c.archived && !c.blocked && !c.deleted);
 
-  /// Whether the sidebar shows the Archived view instead of the inbox.
-  bool showArchived = false;
-  bool archiveLoading = false;
+  /// Spam and blocked chats (the phone's spam/blocked folder).
+  List<Conversation> get blockedConversations => _sorted((c) => c.blocked && !c.deleted);
 
-  void setShowArchived(bool v) {
-    if (showArchived == v) return;
-    showArchived = v;
+  List<Conversation> _sorted(bool Function(Conversation) test) =>
+      _convs.values.where(test).toList()..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
+
+  /// Which list the sidebar shows.
+  SidebarFolder folder = SidebarFolder.inbox;
+  bool get showArchived => folder == SidebarFolder.archive;
+  set showArchived(bool v) => folder = v ? SidebarFolder.archive : SidebarFolder.inbox;
+
+  /// Conversations for the current non-inbox folder view.
+  List<Conversation> get folderConversations =>
+      folder == SidebarFolder.spam ? blockedConversations : archivedConversations;
+
+  final Set<SidebarFolder> _loading = {};
+  bool get archiveLoading => _loading.contains(folder);
+
+  void setShowArchived(bool v) => setFolder(v ? SidebarFolder.archive : SidebarFolder.inbox);
+
+  void setFolder(SidebarFolder f) {
+    if (folder == f) return;
+    folder = f;
     notifyListeners();
-    if (v) unawaited(refreshArchive());
+    if (f != SidebarFolder.inbox) unawaited(refreshFolder(f));
   }
 
-  /// Pages through the phone's archive folder (it can hold hundreds of chats).
-  Future<void> refreshArchive({int pageSize = 100, int maxChats = 3000}) async {
-    if (archiveLoading) return;
-    archiveLoading = true;
+  Future<void> refreshArchive({int pageSize = 100, int maxChats = 3000}) =>
+      refreshFolder(SidebarFolder.archive, pageSize: pageSize, maxChats: maxChats);
+
+  /// Pages through a phone folder (the archive can hold hundreds of chats).
+  Future<void> refreshFolder(SidebarFolder f, {int pageSize = 100, int maxChats = 3000}) async {
+    if (!_loading.add(f)) return;
     notifyListeners();
     try {
       Object? cursor;
       var total = 0;
       do {
         final res = await core.call('listConversationsPage',
-            {'folder': 'archive', 'count': pageSize, 'cursor': ?cursor}) as Map<String, dynamic>;
+            {'folder': f == SidebarFolder.spam ? 'spam' : 'archive', 'count': pageSize, 'cursor': ?cursor})
+            as Map<String, dynamic>;
         final convs = [
           for (final c in (res['conversations'] as List?) ?? const []) Conversation(c as Map<String, dynamic>)
         ];
@@ -447,14 +464,28 @@ class AppState extends ChangeNotifier {
     } on KcoreException catch (e) {
       _error(e);
     } finally {
-      archiveLoading = false;
+      _loading.remove(f);
       notifyListeners();
     }
   }
 
+  /// Blocks (optionally reporting spam) or unblocks a conversation.
+  Future<void> setBlocked(String id, bool blocked, {bool report = false}) async {
+    try {
+      await core.call('setBlocked', {'convId': id, 'blocked': blocked, 'report': report});
+      final c = _convs[id];
+      if (c != null) _convs[id] = Conversation({...c.json, 'blocked': blocked});
+      if (blocked && _pins.remove(id)) _saveList('pins', _pins);
+      if (blocked && selectedId == id && folder != SidebarFolder.spam) selectedId = null;
+      notifyListeners();
+    } on KcoreException catch (e) {
+      _error(e);
+    }
+  }
+
   /// On-screen order of the current sidebar view (for keyboard navigation).
-  List<String> get navigationOrder => showArchived
-      ? [for (final c in archivedConversations) c.id]
+  List<String> get navigationOrder => folder != SidebarFolder.inbox
+      ? [for (final c in folderConversations) c.id]
       : [for (final c in pinnedConversations) c.id, for (final c in conversations) c.id];
 
   Conversation? conversation(String id) => _convs[id];
@@ -927,3 +958,5 @@ class SearchResults {
   final List<Conversation> conversations;
   final List<SearchHit> messages;
 }
+
+enum SidebarFolder { inbox, archive, spam }

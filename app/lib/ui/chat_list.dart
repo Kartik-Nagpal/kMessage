@@ -40,9 +40,10 @@ class _ChatListState extends State<ChatList> {
   Widget build(BuildContext context) {
     final onOpen = widget.onOpen;
     final s = AppScope.of(context);
-    final archive = s.showArchived;
+    final folder = s.folder;
+    final archive = folder != SidebarFolder.inbox;
     final query = archive ? '' : _search.text.trim();
-    final convs = archive ? s.archivedConversations : s.conversations;
+    final convs = archive ? s.folderConversations : s.conversations;
     final pins = archive ? const <Conversation>[] : s.pinnedConversations;
     final titleStyle = KText.title(context).copyWith(fontSize: 26, fontWeight: FontWeight.w700);
     final iconColor = KColors.secondaryText.resolveFrom(context);
@@ -56,10 +57,21 @@ class _ChatListState extends State<ChatList> {
                 CupertinoButton(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   minimumSize: const Size(32, 32),
-                  onPressed: () => s.setShowArchived(false),
+                  onPressed: () =>
+                      s.setFolder(folder == SidebarFolder.spam ? SidebarFolder.archive : SidebarFolder.inbox),
                   child: const Icon(CupertinoIcons.chevron_back, size: 24),
                 ),
-              Expanded(child: Text(archive ? 'Archived' : 'Messages', style: titleStyle)),
+              Expanded(
+                child: Text(
+                    switch (folder) {
+                      SidebarFolder.inbox => 'Messages',
+                      SidebarFolder.archive => 'Archived',
+                      SidebarFolder.spam => 'Spam & Blocked',
+                    },
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: titleStyle),
+              ),
               if (archive && s.archiveLoading) const CupertinoActivityIndicator(),
               if (!archive) ...[
                 GestureDetector(
@@ -104,6 +116,23 @@ class _ChatListState extends State<ChatList> {
         if (query.isNotEmpty)
           ...SearchResultsSlivers.build(context, s, query, onOpen)
         else ...[
+        if (folder == SidebarFolder.archive)
+          SliverToBoxAdapter(
+            child: GestureDetector(
+              key: const ValueKey('spam-entry'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => s.setFolder(SidebarFolder.spam),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 6, 16, 10),
+                child: Row(children: [
+                  Icon(CupertinoIcons.hand_raised, size: 18, color: iconColor),
+                  const SizedBox(width: 10),
+                  Expanded(child: Text('Spam & Blocked', style: KText.title(context).copyWith(fontSize: 15))),
+                  Icon(CupertinoIcons.chevron_forward, size: 16, color: iconColor),
+                ]),
+              ),
+            ),
+          ),
         if (pins.isNotEmpty) SliverToBoxAdapter(child: PinnedGrid(pins: pins, onOpen: onOpen)),
         const SliverToBoxAdapter(child: SizedBox(height: 6)),
         if (convs.isEmpty && pins.isEmpty)
@@ -111,7 +140,11 @@ class _ChatListState extends State<ChatList> {
             hasScrollBody: false,
             child: Center(
               child: Text(
-                archive ? (s.archiveLoading ? 'Loading archived chats…' : 'No archived chats') : 'No conversations yet',
+                switch (folder) {
+                  SidebarFolder.inbox => 'No conversations yet',
+                  SidebarFolder.archive => s.archiveLoading ? 'Loading archived chats…' : 'No archived chats',
+                  SidebarFolder.spam => s.archiveLoading ? 'Loading…' : 'No spam or blocked chats',
+                },
                 style: KText.secondary(context),
               ),
             ),
@@ -305,9 +338,13 @@ List<MenuItem> conversationMenu(BuildContext context, Conversation c) {
         s.isUnread(c) ? CupertinoIcons.envelope_open : CupertinoIcons.envelope_badge, () => s.toggleRead(c.id)),
     MenuItem(s.isMuted(c.id) ? 'Show Alerts' : 'Hide Alerts',
         s.isMuted(c.id) ? CupertinoIcons.bell : CupertinoIcons.bell_slash, () => s.toggleMute(c.id)),
-    c.archived
-        ? MenuItem('Unarchive', CupertinoIcons.tray_arrow_up, () => s.setArchived(c.id, false))
-        : MenuItem('Archive', CupertinoIcons.archivebox, () => s.setArchived(c.id, true)),
+    if (!c.blocked)
+      c.archived
+          ? MenuItem('Unarchive', CupertinoIcons.tray_arrow_up, () => s.setArchived(c.id, false))
+          : MenuItem('Archive', CupertinoIcons.archivebox, () => s.setArchived(c.id, true)),
+    c.blocked
+        ? MenuItem('Unblock', CupertinoIcons.hand_raised_slash, () => s.setBlocked(c.id, false))
+        : MenuItem('Block…', CupertinoIcons.hand_raised, () => confirmBlock(context, c)),
     MenuItem('Delete', CupertinoIcons.trash, () => confirmDelete(context, c), destructive: true),
   ];
 }
@@ -343,6 +380,26 @@ SwipeAction? swipeAction(BuildContext context, SwipeKind kind, Conversation c) {
         color: const Color(0xFFFF3B30),
         onTap: () => confirmDelete(context, c)),
   };
+}
+
+Future<void> confirmBlock(BuildContext context, Conversation c) async {
+  final s = AppScope.read(context);
+  final choice = await showCupertinoDialog<String>(
+    context: context,
+    barrierDismissible: true,
+    builder: (ctx) => CupertinoAlertDialog(
+      title: Text('Block ${c.name}?'),
+      content: const Text('You won’t get messages or calls from them on your phone. '
+          'The chat moves to Spam & Blocked.'),
+      actions: [
+        CupertinoDialogAction(isDestructiveAction: true, onPressed: () => Navigator.pop(ctx, 'block'), child: const Text('Block')),
+        CupertinoDialogAction(
+            isDestructiveAction: true, onPressed: () => Navigator.pop(ctx, 'report'), child: const Text('Block and Report Spam')),
+        CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+      ],
+    ),
+  );
+  if (choice != null) await s.setBlocked(c.id, true, report: choice == 'report');
 }
 
 Future<void> confirmDelete(BuildContext context, Conversation c) async {
@@ -387,8 +444,16 @@ class _ChatRow extends StatelessWidget {
         ?swipeAction(context, st.swipeLeftPrimary, conv),
         if (st.swipeLeftSecondary != st.swipeLeftPrimary) ?swipeAction(context, st.swipeLeftSecondary, conv),
         // Archived chats always offer Unarchive, whatever the swipe settings.
-        if (conv.archived && !{st.swipeRight, st.swipeLeftPrimary, st.swipeLeftSecondary}.contains(SwipeKind.archive))
+        if (conv.archived &&
+            !conv.blocked &&
+            !{st.swipeRight, st.swipeLeftPrimary, st.swipeLeftSecondary}.contains(SwipeKind.archive))
           ?swipeAction(context, SwipeKind.archive, conv),
+        if (conv.blocked)
+          SwipeAction(
+              label: 'Unblock',
+              icon: CupertinoIcons.hand_raised_slash_fill,
+              color: const Color(0xFF34C759),
+              onTap: () => s.setBlocked(conv.id, false)),
       ],
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,

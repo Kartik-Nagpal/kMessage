@@ -32,6 +32,7 @@ class Conversation {
   bool get pinned => json['pinned'] as bool? ?? false;
   bool get archived => json['archived'] as bool? ?? false;
   bool get deleted => json['deleted'] as bool? ?? false;
+  bool get blocked => json['blocked'] as bool? ?? false;
   bool get readOnly => json['readOnly'] as bool? ?? false;
   String get groupAvatarUrl => json['groupAvatarUrl'] as String? ?? '';
   String get avatarColor => json['avatarColor'] as String? ?? '';
