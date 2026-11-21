@@ -128,6 +128,26 @@ swipe offers **Unblock**. From the CLI:
 reports it as unpinned. Pinning *from* kMessage is local-only (see Known issues).
 "Unread" and mute state are also local: the protocol can't mark unread and doesn't report mute.
 
+## Windows
+
+Flutter can't cross-compile a Windows app from Linux, so the app is built on the Windows PC.
+
+1. Install [Flutter](https://docs.flutter.dev/get-started/install/windows/desktop) with Visual
+   Studio 2022 ("Desktop development with C++"), and Git.
+2. The Go core (`kcore.dll`) — either:
+   - **Cross-compile on Linux** (needs `sudo apt install gcc-mingw-w64-x86-64`):
+     `cd core && GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc go build -trimpath -buildmode=c-shared -o bin/kcore.dll ./ffi`
+     and copy `core/bin/kcore.dll` to the same path in the Windows checkout; the build picks it up; or
+   - **Build on Windows**: install Go and a MinGW-w64 gcc (e.g. MSYS2 `pacman -S mingw-w64-ucrt-x86_64-gcc`,
+     add its `bin` to PATH); the CMake build runs `go build` itself.
+3. `cd app && flutter build windows --release` → `build\windows\x64\runner\Release\kmessage.exe`.
+   Data lives in `%APPDATA%\kmessage` (separate from the Linux pairing: sign in again).
+4. WebView2 Runtime is needed for the sign-in window (built into Windows 11).
+
+**Windows test checklist**: Sign in with Google pairs · notifications appear (and clicking opens
+the chat) · trackpad two-finger swipes on chat rows · tray icon + close-to-tray · Start on login
+(check Task Manager → Startup apps) · search works after history download.
+
 ## Phase 0 runbook
 
 ### 1. Phone setup

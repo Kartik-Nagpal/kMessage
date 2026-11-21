@@ -106,3 +106,29 @@ install(DIRECTORY "${PROJECT_BUILD_DIR}/${FLUTTER_ASSET_DIR_NAME}"
 install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
   CONFIGURATIONS Profile;Release
   COMPONENT Runtime)
+
+# --- kMessage: the Go core (kcore.dll), bundled next to kmessage.exe.
+# Either cross-compiled on Linux into core/bin/kcore.dll (see README "Windows"),
+# or built here with Go + a MinGW-w64 gcc on PATH (cgo needs a C compiler).
+set(KCORE_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../core")
+set(KCORE_PREBUILT "${KCORE_SRC_DIR}/bin/kcore.dll")
+set(KCORE_DLL "${CMAKE_BINARY_DIR}/kcore/kcore.dll")
+if(EXISTS "${KCORE_PREBUILT}")
+  add_custom_target(kcore ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${KCORE_PREBUILT}" "${KCORE_DLL}"
+    BYPRODUCTS "${KCORE_DLL}"
+    COMMENT "Using prebuilt Go core (core/bin/kcore.dll)"
+    VERBATIM)
+else()
+  find_program(GO_EXECUTABLE go REQUIRED)
+  find_program(KCORE_CC NAMES gcc x86_64-w64-mingw32-gcc REQUIRED)
+  add_custom_target(kcore ALL
+    COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=1 CC=${KCORE_CC}
+            ${GO_EXECUTABLE} build -trimpath -buildmode=c-shared -o "${KCORE_DLL}" ./ffi
+    WORKING_DIRECTORY "${KCORE_SRC_DIR}"
+    BYPRODUCTS "${KCORE_DLL}"
+    COMMENT "Building Go core (kcore.dll)"
+    VERBATIM)
+endif()
+add_dependencies(${BINARY_NAME} kcore)
+install(FILES "${KCORE_DLL}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
