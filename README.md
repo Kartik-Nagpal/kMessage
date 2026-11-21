@@ -64,6 +64,19 @@ got new messages since the last run, fetches the newest pages of every chat, the
 each history. It resumes where it stopped and pauses while the phone is offline. Throughput
 (counts and timings only) is logged to `<data dir>/backfill.log`.
 
+Measured on the real account (2026-11-20):
+
+| | |
+|---|---|
+| First full download | 150,824 messages across 1,018 chats in 51 min (3,880 requests, no failures) |
+| Per request | ~350 ms median (560 ms max) for 50 messages, plus a 300 ms pause → ~50–75 msg/s |
+| Restart catch-up | 25 s, 5 requests (only chats with new messages are fetched) |
+| Local cache | ~71 MB SQLite including the search index |
+
+The phone reports no per-chat message total (`total=0`), so progress is counted in chats, and
+an empty page right after a full one is re-requested once before a chat is marked complete
+(a false "end of history" would truncate search and scrollback).
+
 **Archived chats**: the archive-box button next to the gear opens the Archived view, which pages
 through the phone's whole archive folder (cached locally, so it opens instantly next time).
 Right-click or swipe a chat there to **Unarchive** it; archived rows always offer Unarchive on
@@ -108,12 +121,13 @@ QR pairing is gone, so pairing needs your Google session cookies.
 Add `-loglevel debug` before the command to see libgm internals, or `-json` for raw output.
 
 ### Phase 0 checklist
-- [ ] Pairing succeeds; `kcli status` reconnects later without pairing again
-- [ ] RCS and SMS send/receive round-trip; reactions, replies, and media work
-- [ ] `backfill -all` reaches the oldest messages; note the throughput (msg/s)
+- [x] Pairing succeeds; `kcli status` reconnects later without pairing again (~200 ms)
+- [x] RCS and SMS send/receive round-trip; reactions, replies, and media work
+- [x] Full history reaches the oldest messages: ~50–75 msg/s (see Search above)
 - [ ] 24–48 h `tail` soak: session survives token refreshes (`session saved` lines); no `reauth_required`
+  — 22 h so far: no re-pair needed, 19 reconnects (mostly the app and kcli trading the session)
 - [ ] Open messages.google.com during the soak; kcli reclaims the session (`browser_inactive` → `connected`)
-- [ ] RSS baseline (printed by `tail` every 10 min)
+- [x] RSS baseline: `kcli` ~21 MB
 
 ## Known issues (postponed)
 
@@ -129,3 +143,6 @@ Add `-loglevel debug` before the command to see libgm internals, or `-json` for 
   Google → kMessage pin sync works. To build it, capture the request messages.google.com sends
   when pinning (libgm's `manualdecrypt` tool), then add a `setPinned` call in `core/messaging.go`
   and replace the `TODO(pin-write)` in `AppState.togglePin`.
+- **Desktop app memory is above the 150 MB target**: ~311 MB for a release build at idle with an
+  empty cache (~515 MB debug). It stays flat while the history downloads (no leak seen), so the
+  cost looks fixed, probably Flutter's Linux graphics stack (unconfirmed). Phase 5 perf work.
