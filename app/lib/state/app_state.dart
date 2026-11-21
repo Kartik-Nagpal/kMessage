@@ -3,10 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 import '../core_bridge/kcore.dart';
 import '../data/db.dart';
 import '../data/models.dart';
+import '../services/avatars.dart';
 import '../services/backfill.dart';
 import '../services/notifications.dart';
 import 'settings.dart';
@@ -87,6 +89,13 @@ class AppState extends ChangeNotifier {
     _localUnread.addAll(_loadList('local_unread'));
     _muted.addAll(_loadList('muted'));
     settings = Settings.fromJson(db.getKv('settings'));
+    avatars = AvatarCache(
+      core: core,
+      db: db,
+      dir: p.join(dataDir, 'avatars'),
+      isConnected: () => conn == ConnState.connected,
+      groupUrl: (id) => _convs[id]?.groupAvatarUrl,
+    );
     backfill = BackfillWorker(
       core: core,
       db: db,
@@ -95,6 +104,9 @@ class AppState extends ChangeNotifier {
       onConversations: _mergeListed,
     );
   }
+
+  /// Contact and group photos.
+  late final AvatarCache avatars;
 
   /// Background history download for search (Phase 3).
   late final BackfillWorker backfill;
@@ -798,8 +810,9 @@ class AppState extends ChangeNotifier {
         final was = conn;
         conn = ConnState.parse(e['state'] as String?);
         // Reconnects (e.g. after the phone was offline) resume the backfill.
-        if (was != ConnState.connected && conn == ConnState.connected && _convs.isNotEmpty) {
-          _maybeStartBackfill();
+        if (was != ConnState.connected && conn == ConnState.connected) {
+          if (_convs.isNotEmpty) _maybeStartBackfill();
+          avatars.resume();
         }
         connDetail = e['detail'] as String? ?? '';
         if (conn == ConnState.reauthRequired) hasSession = false;
@@ -902,6 +915,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _sub.cancel();
     backfill.stop();
+    avatars.dispose();
     _highlightTimer?.cancel();
     super.dispose();
   }

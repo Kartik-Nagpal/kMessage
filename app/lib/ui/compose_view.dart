@@ -175,6 +175,7 @@ class _ComposeViewState extends State<ComposeView> {
                         key: ValueKey('sugg-${c.key}'),
                         title: c.name,
                         subtitle: c.number,
+                        photoKey: c.participantId,
                         onTap: () => _add(c),
                       );
                     },
@@ -262,7 +263,9 @@ class _Token extends StatelessWidget {
 }
 
 class _SuggestionRow extends StatelessWidget {
-  const _SuggestionRow({super.key, required this.title, required this.subtitle, required this.onTap});
+  const _SuggestionRow(
+      {super.key, required this.title, required this.subtitle, required this.onTap, this.photoKey = ''});
+  final String photoKey;
   final String title;
   final String subtitle;
   final VoidCallback onTap;
@@ -275,7 +278,7 @@ class _SuggestionRow extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
         child: Row(children: [
-          Avatar(name: title, isGroup: false, size: 32),
+          Avatar(name: title, isGroup: false, size: 32, photoKey: photoKey),
           const SizedBox(width: 10),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

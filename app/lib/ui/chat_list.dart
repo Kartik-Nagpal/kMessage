@@ -251,7 +251,7 @@ class _ResultRow extends StatelessWidget {
         child: DefaultTextStyle.merge(
           style: selected ? const TextStyle(color: Color(0xFFFFFFFF)) : null,
           child: Row(children: [
-            Avatar(name: conv?.name ?? '?', isGroup: conv?.isGroup ?? false, size: 36),
+            Avatar(name: conv?.name ?? '?', isGroup: conv?.isGroup ?? false, size: 36, photoKey: conv?.photoKey ?? '', color: conv?.avatarColor ?? ''),
             const SizedBox(width: 10),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -418,7 +418,7 @@ class _ChatRow extends StatelessWidget {
                         )
                       : null,
                 ),
-                Avatar(name: conv.name, isGroup: conv.isGroup, size: 44),
+                Avatar(name: conv.name, isGroup: conv.isGroup, size: 44, photoKey: conv.photoKey, color: conv.avatarColor),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -548,7 +548,7 @@ class _PinBubble extends StatelessWidget {
                       width: 2.5,
                     ),
                   ),
-                  child: Avatar(name: conv.name, isGroup: conv.isGroup, size: 62),
+                  child: Avatar(name: conv.name, isGroup: conv.isGroup, size: 62, photoKey: conv.photoKey, color: conv.avatarColor),
                 ),
                 if (unread)
                   Positioned(

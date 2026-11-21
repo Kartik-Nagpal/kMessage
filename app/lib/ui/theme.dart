@@ -1,5 +1,7 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 
+import 'app_scope.dart';
+
 /// iMessage design tokens. Dynamic colors resolve for light/dark.
 abstract final class KColors {
   /// Flash behind a message opened from search.
@@ -69,10 +71,22 @@ abstract final class KText {
 
 /// Initials avatar with the iMessage grey gradient.
 class Avatar extends StatelessWidget {
-  const Avatar({super.key, required this.name, this.size = 40, this.isGroup = false});
+  const Avatar({super.key, required this.name, this.size = 40, this.isGroup = false, this.photoKey = '', this.color = ''});
   final String name;
   final double size;
   final bool isGroup;
+
+  /// Participant id or `g:<convId>`; shows the cached photo when there is one.
+  final String photoKey;
+
+  /// Phone-provided avatar colour (hex, e.g. `#ff8a65`) for the initials.
+  final String color;
+
+  static Color? _parseHex(String hex) {
+    final h = hex.replaceFirst('#', '');
+    final v = int.tryParse(h.length == 6 ? 'FF$h' : h, radix: 16);
+    return h.length == 6 || h.length == 8 ? (v == null ? null : Color(v)) : null;
+  }
 
   String get _initials {
     final parts = name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
@@ -84,7 +98,30 @@ class Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final cache = photoKey.isEmpty ? null : context.getInheritedWidgetOfExactType<AppScope>()?.notifier?.avatars;
+    if (cache == null) return _initialsCircle(context);
+    return ListenableBuilder(
+      listenable: cache,
+      builder: (context, _) {
+        final bytes = cache.photo(photoKey);
+        if (bytes == null) return _initialsCircle(context);
+        final dpr = MediaQuery.devicePixelRatioOf(context);
+        return ClipOval(
+          child: Image.memory(bytes,
+              width: size,
+              height: size,
+              fit: BoxFit.cover,
+              cacheWidth: (size * dpr).round(),
+              gaplessPlayback: true,
+              errorBuilder: (context, _, _) => _initialsCircle(context)),
+        );
+      },
+    );
+  }
+
+  Widget _initialsCircle(BuildContext context) {
     final initials = isGroup ? '' : _initials;
+    final tint = _parseHex(color);
     return Container(
       width: size,
       height: size,
@@ -93,7 +130,9 @@ class Avatar extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [KColors.avatarTop.resolveFrom(context), KColors.avatarBottom.resolveFrom(context)],
+          colors: tint != null
+              ? [Color.lerp(tint, const Color(0xFFFFFFFF), 0.15)!, tint]
+              : [KColors.avatarTop.resolveFrom(context), KColors.avatarBottom.resolveFrom(context)],
         ),
       ),
       alignment: Alignment.center,

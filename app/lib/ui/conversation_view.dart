@@ -217,7 +217,7 @@ class _Header extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 10),
       child: Column(
         children: [
-          Avatar(name: conv.name, isGroup: conv.isGroup, size: 46),
+          Avatar(name: conv.name, isGroup: conv.isGroup, size: 46, photoKey: conv.photoKey, color: conv.avatarColor),
           const SizedBox(height: 4),
           Text(conv.name,
               style: KText.secondary(context, size: 12).copyWith(color: KColors.primaryText.resolveFrom(context))),

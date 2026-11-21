@@ -12,6 +12,7 @@ class Participant {
   String get fullName => json['fullName'] as String? ?? name;
   String get number => json['number'] as String? ?? '';
   bool get isMe => json['isMe'] as bool? ?? false;
+  bool get isVisible => json['isVisible'] as bool? ?? true;
 }
 
 class Conversation {
@@ -32,6 +33,18 @@ class Conversation {
   bool get archived => json['archived'] as bool? ?? false;
   bool get deleted => json['deleted'] as bool? ?? false;
   bool get readOnly => json['readOnly'] as bool? ?? false;
+  String get groupAvatarUrl => json['groupAvatarUrl'] as String? ?? '';
+  String get avatarColor => json['avatarColor'] as String? ?? '';
+
+  /// Key for the photo shown for this chat: the group picture, or the other
+  /// person's contact photo in a 1:1 chat (empty = initials only).
+  String get photoKey {
+    if (isGroup) return groupAvatarUrl.isNotEmpty ? 'g:$id' : '';
+    for (final p in participants) {
+      if (!p.isMe && p.isVisible && p.id.isNotEmpty) return p.id;
+    }
+    return '';
+  }
   DateTime get lastMessageAt => _ts(json['lastMessageAt']);
   String get lastMessageId => json['lastMessageId'] as String? ?? '';
   String get preview => json['preview'] as String? ?? '';

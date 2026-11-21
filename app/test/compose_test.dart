@@ -138,6 +138,7 @@ void main() {
       final create = core.calls.firstWhere((x) => x['method'] == 'getOrCreateConversation');
       expect(create['numbers'], ['+1 555-111-0001', '555 333 0003']);
       expect(s.selectedId, 'new1');
+      await t.pump(const Duration(seconds: 1)); // let the avatar debounce run
       expect(t.takeException(), isNull);
     });
   }

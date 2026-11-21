@@ -84,6 +84,10 @@ The phone reports no per-chat message total (`total=0`), so progress is counted 
 an empty page right after a full one is re-requested once before a chat is marked complete
 (a false "end of history" would truncate search and scrollback).
 
+**Contact photos**: chat rows, pins, the conversation header and suggestions show contact and
+group photos from the phone, cached in `<data dir>/avatars` and refreshed at most daily (initials,
+tinted with the phone's contact colour, otherwise).
+
 **Archived chats**: the archive-box button next to the gear opens the Archived view, which pages
 through the phone's whole archive folder (cached locally, so it opens instantly next time).
 Right-click or swipe a chat there to **Unarchive** it; archived rows always offer Unarchive on
