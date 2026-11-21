@@ -334,16 +334,7 @@ func (c *Core) DeleteConversation(ctx context.Context, convID string) error {
 	if err != nil {
 		return err
 	}
-	phone := ""
-	if conv, err := c.conversation(ctx, convID); err == nil && !conv.IsGroup {
-		for _, p := range conv.Participants {
-			if p.IsVisible && !p.IsMe && p.Number != "" {
-				phone = p.Number
-				break
-			}
-		}
-	}
-	if err := cli.DeleteConversation(ctx, convID, phone); err != nil {
+	if err := cli.DeleteConversation(ctx, convID, c.otherNumber(ctx, convID)); err != nil {
 		return err
 	}
 	c.mu.Lock()

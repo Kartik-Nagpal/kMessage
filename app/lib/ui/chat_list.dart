@@ -63,6 +63,15 @@ class _ChatListState extends State<ChatList> {
               if (archive && s.archiveLoading) const CupertinoActivityIndicator(),
               if (!archive) ...[
                 GestureDetector(
+                  key: const ValueKey('compose-button'),
+                  onTap: () => s.setComposing(true),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(CupertinoIcons.square_pencil, size: 22, color: iconColor),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                GestureDetector(
                   key: const ValueKey('archived-button'),
                   onTap: () => s.setShowArchived(true),
                   child: Padding(

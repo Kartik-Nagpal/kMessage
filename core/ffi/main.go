@@ -155,6 +155,12 @@ type params struct {
 	Cursor    *kcore.Cursor   `json:"cursor"`
 	Cookies   json.RawMessage `json:"cookies"`
 	Media     *kcore.Media    `json:"media"`
+	Numbers   []string        `json:"numbers"`
+	Name      string          `json:"name"`
+	IDs       []string        `json:"ids"`
+	URL       string          `json:"url"`
+	Blocked   bool            `json:"blocked"`
+	Report    bool            `json:"report"`
 }
 
 func folderOf(s string) kcore.Folder {
@@ -219,6 +225,41 @@ func dispatch(method string, raw json.RawMessage) (any, error) {
 			p.Count = 100
 		}
 		return core.ListConversations(ctx, folderOf(p.Folder), p.Count)
+
+	case "listContacts":
+		ctx, cancel := callCtx(60 * time.Second)
+		defer cancel()
+		return core.ListContacts(ctx)
+
+	case "listTopContacts":
+		ctx, cancel := callCtx(30 * time.Second)
+		defer cancel()
+		return core.ListTopContacts(ctx)
+
+	case "getOrCreateConversation":
+		ctx, cancel := callCtx(60 * time.Second)
+		defer cancel()
+		return core.GetOrCreateConversation(ctx, p.Numbers, p.Name)
+
+	case "thumbnails": // {id: base64 image bytes or null}
+		ctx, cancel := callCtx(60 * time.Second)
+		defer cancel()
+		return core.Thumbnails(ctx, p.IDs)
+
+	case "groupAvatar": // base64 image bytes
+		ctx, cancel := callCtx(60 * time.Second)
+		defer cancel()
+		return core.GroupAvatar(ctx, p.URL)
+
+	case "setBlocked":
+		ctx, cancel := callCtx(30 * time.Second)
+		defer cancel()
+		return nil, core.SetBlocked(ctx, p.ConvID, p.Blocked, p.Report)
+
+	case "renameGroup":
+		ctx, cancel := callCtx(30 * time.Second)
+		defer cancel()
+		return nil, core.RenameGroup(ctx, p.ConvID, p.Name)
 
 	case "listConversationsPage":
 		ctx, cancel := callCtx(60 * time.Second)

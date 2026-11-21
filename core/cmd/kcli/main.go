@@ -54,6 +54,7 @@ commands:
   react CONV MSGID EMOJI [-remove]
   backfill [-conv ID | -all] [-page N] [-delay D]
                                page through full history; writes JSONL to <data>/backfill/
+  contacts [-thumbs]           count contacts / top contacts (and photos with -thumbs); no names printed
   unpair                       remove this device from the account and delete local session
 
 global flags:
@@ -87,6 +88,8 @@ func main() {
 		err = cmdStatus(ctx, core)
 	case "list":
 		err = cmdList(ctx, core, args)
+	case "contacts":
+		err = cmdContacts(ctx, core, args)
 	case "history":
 		err = cmdHistory(ctx, core, args)
 	case "tail":
@@ -663,3 +666,48 @@ func trunc(s string, n int) string {
 }
 
 func oneLine(s string) string { return strings.ReplaceAll(s, "\n", " ⏎ ") }
+
+// cmdContacts prints counts only, so it is safe to run against a real account.
+func cmdContacts(ctx context.Context, core *kcore.Core, args []string) error {
+	fs := flag.NewFlagSet("contacts", flag.ExitOnError)
+	thumbs := fs.Bool("thumbs", false, "also count contact photos for the first 50 participants")
+	if _, err := parseInterleaved(fs, args); err != nil {
+		return err
+	}
+	if err := connect(ctx, core); err != nil {
+		return err
+	}
+	cs, err := core.ListContacts(ctx)
+	if err != nil {
+		return err
+	}
+	top, err := core.ListTopContacts(ctx)
+	if err != nil {
+		return err
+	}
+	withPID := 0
+	var ids []string
+	for _, c := range cs {
+		if c.ParticipantID != "" {
+			withPID++
+			if len(ids) < 50 {
+				ids = append(ids, c.ParticipantID)
+			}
+		}
+	}
+	fmt.Printf("contacts=%d with_participant_id=%d top=%d\n", len(cs), withPID, len(top))
+	if *thumbs && len(ids) > 0 {
+		t, err := core.Thumbnails(ctx, ids)
+		if err != nil {
+			return err
+		}
+		have := 0
+		for _, b := range t {
+			if len(b) > 0 {
+				have++
+			}
+		}
+		fmt.Printf("thumbnails requested=%d with_photo=%d\n", len(ids), have)
+	}
+	return nil
+}

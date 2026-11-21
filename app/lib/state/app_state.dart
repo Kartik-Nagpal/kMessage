@@ -472,6 +472,7 @@ class AppState extends ChangeNotifier {
     if (conn == ConnState.connected) {
       await refreshConversations();
       _maybeStartBackfill();
+      unawaited(refreshContacts());
     }
   }
 
@@ -522,6 +523,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> select(String convId) async {
     selectedId = convId;
+    composing = false;
     if (_localUnread.remove(convId)) _saveList('local_unread', _localUnread);
     final draft = _replyTo[convId];
     if (draft != null && !canReply(draft)) _replyTo.remove(convId);
@@ -557,6 +559,108 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     });
     await select(convId);
+  }
+
+  // ------------------------------------------------------------------ compose
+
+  /// Whether the right pane shows the New Message composer.
+  bool composing = false;
+
+  void setComposing(bool v) {
+    if (composing == v) return;
+    composing = v;
+    if (v) unawaited(refreshContacts());
+    notifyListeners();
+  }
+
+  List<Contact> _phoneContacts = [];
+  List<Contact> _topContacts = [];
+
+  /// Phone contacts plus everyone from existing chats, de-duplicated by
+  /// number, most recently messaged first.
+  List<Contact> get contacts {
+    final seen = <String>{};
+    final out = <Contact>[];
+    void add(Contact c) {
+      if (c.number.isEmpty || c.key.isEmpty || !seen.add(c.key)) return;
+      out.add(c);
+    }
+
+    final convs = _convs.values.where((c) => !c.deleted).toList()
+      ..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
+    for (final c in convs) {
+      for (final p in c.participants) {
+        if (!p.isMe && p.number.isNotEmpty) {
+          add(Contact(name: p.fullName.isNotEmpty ? p.fullName : p.number, number: p.number, participantId: p.id));
+        }
+      }
+    }
+    _phoneContacts.forEach(add);
+    return out;
+  }
+
+  /// Frequent contacts shown before you type.
+  List<Contact> get topContacts => _topContacts.isNotEmpty ? _topContacts : contacts.take(8).toList();
+
+  /// Contacts whose name or number matches [query].
+  List<Contact> matchContacts(String query, {int limit = 30}) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return topContacts;
+    final digits = q.replaceAll(RegExp(r'[^0-9]'), '');
+    return contacts
+        .where((c) => c.name.toLowerCase().contains(q) || (digits.length >= 3 && c.key.contains(digits)))
+        .take(limit)
+        .toList();
+  }
+
+  /// Refreshes phone contacts at most daily (cached in kv).
+  Future<void> refreshContacts({bool force = false}) async {
+    if (_phoneContacts.isEmpty) {
+      final raw = db.getKv('contacts');
+      if (raw != null) {
+        final j = jsonDecode(raw) as Map<String, dynamic>;
+        _phoneContacts = [for (final c in j['all'] as List) Contact.fromJson(c as Map<String, dynamic>)];
+        _topContacts = [for (final c in j['top'] as List) Contact.fromJson(c as Map<String, dynamic>)];
+        final at = DateTime.tryParse(j['at'] as String? ?? '');
+        if (!force && at != null && DateTime.now().difference(at) < const Duration(days: 1)) return;
+      }
+    }
+    if (conn != ConnState.connected) return;
+    try {
+      final all = await core.call('listContacts') as List? ?? const [];
+      final top = await core.call('listTopContacts') as List? ?? const [];
+      _phoneContacts = [for (final c in all) Contact.fromJson(c as Map<String, dynamic>)];
+      _topContacts = [for (final c in top) Contact.fromJson(c as Map<String, dynamic>)];
+      db.setKv(
+          'contacts',
+          jsonEncode({
+            'at': DateTime.now().toIso8601String(),
+            'all': [for (final c in _phoneContacts) c.toJson()],
+            'top': [for (final c in _topContacts) c.toJson()],
+          }));
+      notifyListeners();
+    } on KcoreException catch (e) {
+      debugPrint('contacts refresh failed: ${e.message}');
+    }
+  }
+
+  /// Opens (or creates) the conversation with [numbers] and selects it.
+  /// Two or more numbers create an RCS group named [groupName].
+  Future<Conversation?> startConversation(List<String> numbers, {String groupName = '', String? text}) async {
+    try {
+      final res = await core.call('getOrCreateConversation', {'numbers': numbers, 'name': groupName})
+          as Map<String, dynamic>;
+      final c = Conversation(res);
+      _convs[c.id] = c;
+      db.upsertConversations([c]);
+      composing = false;
+      await select(c.id);
+      if (text != null && text.trim().isNotEmpty) await sendText(c.id, text);
+      return c;
+    } on KcoreException catch (e) {
+      _error(e);
+      return null;
+    }
   }
 
   // ------------------------------------------------------------------- search

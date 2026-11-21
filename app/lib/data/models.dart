@@ -106,3 +106,29 @@ class Message {
           )
       ];
 }
+
+/// Someone you can start a conversation with: a phone contact, or a
+/// participant from an existing chat (the phone only lists ~50 contacts).
+class Contact {
+  Contact({required this.name, required this.number, this.participantId = '', this.color = ''});
+  Contact.fromJson(Map<String, dynamic> j)
+      : name = j['name'] as String? ?? '',
+        number = j['number'] as String? ?? '',
+        participantId = j['participantId'] as String? ?? '',
+        color = j['color'] as String? ?? '';
+  final String name;
+  final String number;
+  final String participantId;
+  final String color;
+
+  Map<String, dynamic> toJson() => {'name': name, 'number': number, 'participantId': participantId, 'color': color};
+
+  /// Digits only (keeps a leading +), for matching and de-duplication.
+  static String normalize(String number) {
+    final digits = number.replaceAll(RegExp(r'[^0-9]'), '');
+    // Compare on the last 10 digits so +1 (555) 123-4567 == 5551234567.
+    return digits.length > 10 ? digits.substring(digits.length - 10) : digits;
+  }
+
+  String get key => normalize(number);
+}

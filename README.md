@@ -49,7 +49,14 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Composer | `+` | attach a file |
 
 Keyboard: `Enter` send · `Shift+Enter` newline · `Esc` cancel reply · `Alt+↑/↓` previous/next chat ·
-`Ctrl+Shift+P` pin/unpin · `Ctrl+Shift+U` toggle unread · `Ctrl+F` search · `Esc` (in search) clear.
+`Ctrl+Shift+P` pin/unpin · `Ctrl+Shift+U` toggle unread · `Ctrl+F` search · `Esc` (in search) clear ·
+`Ctrl+N` new message.
+
+**New message**: the pencil button (or `Ctrl+N`) opens the composer. Type a name or number in
+"To:"; suggestions come from your phone contacts plus everyone in your existing chats (the
+protocol only returns ~50 phone contacts). Enter takes the first suggestion or the typed number;
+Backspace removes the last recipient. Two or more recipients create an RCS group with an optional
+name. Sending opens the chat (or your existing chat with that person).
 
 Swipe actions are configurable in **Settings** (gear icon): Read/Unread, Pin, Hide Alerts, Archive,
 Delete, or None. Settings also has theme (system/light/dark), font, text size, notifications,

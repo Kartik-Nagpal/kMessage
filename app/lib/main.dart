@@ -8,6 +8,7 @@ import 'state/app_state.dart';
 import 'state/settings.dart';
 import 'ui/app_scope.dart';
 import 'ui/chat_list.dart';
+import 'ui/compose_view.dart';
 import 'ui/conn_banner.dart';
 import 'ui/conversation_view.dart';
 import 'ui/pairing_screen.dart';
@@ -121,6 +122,7 @@ class _SplitView extends StatelessWidget {
         const SingleActivator(LogicalKeyboardKey.keyP, control: true, shift: true): () {
           if (selected != null) s.togglePin(selected);
         },
+        const SingleActivator(LogicalKeyboardKey.keyN, control: true): () => s.setComposing(true),
         const SingleActivator(LogicalKeyboardKey.keyF, control: true): () {
           s.setShowArchived(false);
           ChatList.searchFocus.requestFocus();
@@ -143,9 +145,11 @@ class _SplitView extends StatelessWidget {
         ),
         Container(width: 0.5, color: KColors.separator.resolveFrom(context)),
         Expanded(
-          child: selected == null
-              ? Center(child: Text('Select a conversation', style: KText.secondary(context, size: 15)))
-              : ConversationView(key: ValueKey(selected), convId: selected),
+          child: s.composing
+              ? const ComposeView()
+              : selected == null
+                  ? Center(child: Text('Select a conversation', style: KText.secondary(context, size: 15)))
+                  : ConversationView(key: ValueKey(selected), convId: selected),
         ),
       ],
     );
