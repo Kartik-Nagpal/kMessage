@@ -469,6 +469,21 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Renames an RCS group. The phone confirms with a conversation update.
+  Future<void> renameGroup(String id, String name) async {
+    name = name.trim();
+    final c = _convs[id];
+    if (name.isEmpty || c == null || name == c.name) return;
+    try {
+      await core.call('renameGroup', {'convId': id, 'name': name});
+      _convs[id] = Conversation({...c.json, 'name': name});
+      db.upsertConversations([_convs[id]!]);
+      notifyListeners();
+    } on KcoreException catch (e) {
+      _error(e);
+    }
+  }
+
   /// Blocks (optionally reporting spam) or unblocks a conversation.
   Future<void> setBlocked(String id, bool blocked, {bool report = false}) async {
     try {

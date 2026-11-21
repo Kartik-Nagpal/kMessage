@@ -93,6 +93,9 @@ through the phone's whole archive folder (cached locally, so it opens instantly 
 Right-click or swipe a chat there to **Unarchive** it; archived rows always offer Unarchive on
 swipe-left, whatever the swipe settings. `‹` returns to Messages.
 
+**Chat menu & rename**: click the name at the top of a conversation for the chat menu (same as
+right-clicking the row). RCS groups get **Rename Group…**.
+
 **Block / Spam**: right-click a chat → **Block…** (optionally "Block and Report Spam"); the chat
 moves to **Spam & Blocked**, reached from the top of the Archived view, where right-click or
 swipe offers **Unblock**. From the CLI:

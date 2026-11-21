@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../data/models.dart';
 import '../state/app_state.dart';
 import 'app_scope.dart';
+import 'chat_list.dart' show conversationMenu;
 import 'context_menu.dart';
 import 'theme.dart';
 
@@ -212,16 +213,31 @@ class _Header extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     // NOTE: known discoloration issue (see README "Known issues") — postponed.
+    // Clicking the name opens the chat menu (rename, block, …), like iMessage's "Name ›".
+    void menu(Offset at) => showContextMenu(context, position: at, items: conversationMenu(context, conv));
     return Container(
       color: KColors.sidebar.resolveFrom(context),
       padding: const EdgeInsets.symmetric(vertical: 10),
-      child: Column(
-        children: [
-          Avatar(name: conv.name, isGroup: conv.isGroup, size: 46, photoKey: conv.photoKey, color: conv.avatarColor),
-          const SizedBox(height: 4),
-          Text(conv.name,
-              style: KText.secondary(context, size: 12).copyWith(color: KColors.primaryText.resolveFrom(context))),
-        ],
+      child: GestureDetector(
+        key: const ValueKey('conv-header'),
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (d) => menu(d.globalPosition),
+        onSecondaryTapUp: (d) => menu(d.globalPosition),
+        child: Column(
+          children: [
+            Avatar(name: conv.name, isGroup: conv.isGroup, size: 46, photoKey: conv.photoKey, color: conv.avatarColor),
+            const SizedBox(height: 4),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              Flexible(
+                child: Text(conv.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: KText.secondary(context, size: 12).copyWith(color: KColors.primaryText.resolveFrom(context))),
+              ),
+              Icon(CupertinoIcons.chevron_forward, size: 10, color: KColors.secondaryText.resolveFrom(context)),
+            ]),
+          ],
+        ),
       ),
     );
   }

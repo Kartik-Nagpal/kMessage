@@ -336,6 +336,8 @@ List<MenuItem> conversationMenu(BuildContext context, Conversation c) {
         () => s.togglePin(c.id)),
     MenuItem(s.isUnread(c) ? 'Mark as Read' : 'Mark as Unread',
         s.isUnread(c) ? CupertinoIcons.envelope_open : CupertinoIcons.envelope_badge, () => s.toggleRead(c.id)),
+    if (c.isGroup && c.isRcs && !c.blocked)
+      MenuItem('Rename Group…', CupertinoIcons.pencil, () => promptRename(context, c)),
     MenuItem(s.isMuted(c.id) ? 'Show Alerts' : 'Hide Alerts',
         s.isMuted(c.id) ? CupertinoIcons.bell : CupertinoIcons.bell_slash, () => s.toggleMute(c.id)),
     if (!c.blocked)
@@ -380,6 +382,34 @@ SwipeAction? swipeAction(BuildContext context, SwipeKind kind, Conversation c) {
         color: const Color(0xFFFF3B30),
         onTap: () => confirmDelete(context, c)),
   };
+}
+
+Future<void> promptRename(BuildContext context, Conversation c) async {
+  final s = AppScope.read(context);
+  final ctrl = TextEditingController(text: c.name);
+  final name = await showCupertinoDialog<String>(
+    context: context,
+    barrierDismissible: true,
+    builder: (ctx) => CupertinoAlertDialog(
+      title: const Text('Rename Group'),
+      content: Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: CupertinoTextField(
+          key: const ValueKey('rename-field'),
+          controller: ctrl,
+          autofocus: true,
+          placeholder: 'Group name',
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+      ),
+      actions: [
+        CupertinoDialogAction(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+        CupertinoDialogAction(isDefaultAction: true, onPressed: () => Navigator.pop(ctx, ctrl.text), child: const Text('Rename')),
+      ],
+    ),
+  );
+  ctrl.dispose();
+  if (name != null && name.trim().isNotEmpty) await s.renameGroup(c.id, name);
 }
 
 Future<void> confirmBlock(BuildContext context, Conversation c) async {
