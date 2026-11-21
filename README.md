@@ -23,7 +23,15 @@ go build -o bin/kcli ./cmd/kcli
 ## Desktop app (Phase 1)
 
 Requires Flutter (installed at `~/.local/flutter`; add `$HOME/.local/flutter/bin` to PATH) and
-`libgtk-3-dev`. The Linux CMake build compiles the Go core automatically.
+`libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev` (WebKitGTK for the sign-in window). The
+Linux CMake build compiles the Go core automatically.
+
+**Signing in**: on first launch (or when Google signs you out) click **Sign in with Google**. A
+browser window opens on Google's sign-in page; once you reach messages.google.com kMessage reads
+the cookies from that window, closes it, and shows the pairing emoji. The window's profile is
+wiped before and after, so only `session.json` is stored. **Advanced: paste cookies** keeps the
+manual export (Phase 0 runbook) as a fallback, e.g. if Google refuses sign-in in an embedded
+browser.
 
 ```sh
 cd app

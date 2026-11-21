@@ -17,7 +17,7 @@ class ConnBanner extends StatelessWidget {
       ConnState.phoneOffline => ('Phone not responding — check that it’s online', const Color(0xFFFF9F0A)),
       ConnState.browserInactive => ('Active in another window — click to use here', const Color(0xFFFF9F0A)),
       ConnState.transientError => ('Connection problem, retrying…', const Color(0xFFFF9F0A)),
-      ConnState.reauthRequired => ('Signed out — pair again', const Color(0xFFFF453A)),
+      ConnState.reauthRequired => ('Signed out — sign in again', const Color(0xFFFF453A)),
     };
     final error = s.lastError;
     return Column(

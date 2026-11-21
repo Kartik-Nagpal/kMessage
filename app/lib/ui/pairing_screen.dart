@@ -1,10 +1,17 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 
+import '../services/google_signin.dart';
 import 'app_scope.dart';
 import 'theme.dart';
 
-/// Phase 1 pairing: paste the Google cookies JSON (see README). Phase 1b
-/// replaces this with an embedded sign-in webview that captures them.
+/// Pairing: "Sign in with Google" opens a built-in browser window and
+/// captures the cookies; pasting a cookies JSON is the Advanced fallback.
+/// Lets tests replace the native sign-in window.
+abstract final class PairingScreenTesting {
+  static Future<Map<String, String>?> Function({required String dataDir}) signIn = signInWithGoogle;
+  static void reset() => signIn = signInWithGoogle;
+}
+
 class PairingScreen extends StatefulWidget {
   const PairingScreen({super.key});
 
@@ -15,6 +22,19 @@ class PairingScreen extends StatefulWidget {
 class _PairingScreenState extends State<PairingScreen> {
   final _ctrl = TextEditingController();
   bool _busy = false;
+  bool _advanced = false;
+
+  Future<void> _signIn() async {
+    final s = AppScope.read(context);
+    setState(() => _busy = true);
+    try {
+      final cookies = await PairingScreenTesting.signIn(dataDir: s.dataDir);
+      if (cookies != null) await s.pairWithCookies(cookies);
+    } catch (e) {
+      s.showError('Couldn’t open the sign-in window ($e). Use Advanced → paste cookies.');
+    }
+    if (mounted) setState(() => _busy = false);
+  }
 
   Future<void> _pair() async {
     setState(() => _busy = true);
@@ -48,7 +68,7 @@ class _PairingScreenState extends State<PairingScreen> {
               const SizedBox(height: 8),
               Text(
                 'On your phone: Google Messages → Device pairing → pair with Google account.\n'
-                'Then paste your Google cookies JSON below (see README).',
+                'Then sign in here with the same Google account.',
                 textAlign: TextAlign.center,
                 style: KText.secondary(context),
               ),
@@ -60,6 +80,20 @@ class _PairingScreenState extends State<PairingScreen> {
                 const SizedBox(height: 8),
                 const CupertinoActivityIndicator(),
               ] else ...[
+                CupertinoButton.filled(
+                  key: const ValueKey('google-signin'),
+                  onPressed: _busy ? null : _signIn,
+                  child: _busy
+                      ? const CupertinoActivityIndicator(color: Color(0xFFFFFFFF))
+                      : const Text('Sign in with Google'),
+                ),
+                const SizedBox(height: 8),
+                CupertinoButton(
+                  onPressed: () => setState(() => _advanced = !_advanced),
+                  child: Text(_advanced ? 'Hide advanced' : 'Advanced: paste cookies'),
+                ),
+              ],
+              if (emoji == null && _advanced) ...[
                 CupertinoTextField(
                   controller: _ctrl,
                   minLines: 6,

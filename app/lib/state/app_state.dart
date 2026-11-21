@@ -549,12 +549,18 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> pair(String cookiesJson) async {
+  Future<void> pair(String cookiesJson) => _pair(_decodeJson(cookiesJson));
+
+  /// Pairs with cookies captured by the built-in sign-in window. They are
+  /// passed straight to the core and not kept here.
+  Future<void> pairWithCookies(Map<String, String> cookies) => _pair(cookies);
+
+  Future<void> _pair(Object? cookies) async {
     pairEmoji = null;
     lastError = null;
     notifyListeners();
     try {
-      await core.call('pair', {'cookies': _decodeJson(cookiesJson)});
+      await core.call('pair', {'cookies': cookies});
       hasSession = true;
       pairEmoji = null;
       notifyListeners();
@@ -943,6 +949,8 @@ class AppState extends ChangeNotifier {
     debugPrint('kmessage error: $e');
     notifyListeners();
   }
+
+  void showError(String message) => _error(message);
 
   void clearError() {
     lastError = null;
