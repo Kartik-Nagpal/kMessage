@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import 'core_bridge/kcore.dart';
 import 'data/db.dart';
@@ -21,9 +23,12 @@ import 'ui/theme.dart';
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   final core = Kcore.instance;
-  final init = await core.init(logLevel: 'debug');
+  // Android has no XDG/AppData folder: use the app's private storage.
+  final dir = Platform.isAndroid ? p.join((await getApplicationSupportDirectory()).path, 'kmessage') : '';
+  final init = await core.init(dataDir: dir, logLevel: 'debug');
   final dataDir = init['dataDir'] as String;
-  if (!SingleInstance.acquire(dataDir)) {
+  // One copy per data folder (desktop only; Android runs one app process).
+  if (!Platform.isAndroid && !SingleInstance.acquire(dataDir)) {
     // Already running (maybe hidden in the tray): bring that window back.
     SingleInstance.requestShow(dataDir);
     exit(0);
@@ -31,13 +36,17 @@ Future<void> main(List<String> args) async {
   final db = LocalDb.open(dataDir);
   final state = AppState(core, db,
       hasSession: init['hasSession'] as bool? ?? false, dataDir: init['dataDir'] as String);
-  await Notifier.instance.init(onOpen: (convId) {
-    DesktopShell.instance?.show();
-    state.select(convId);
-  });
+  await Notifier.instance.init(
+    onOpen: (convId) {
+      DesktopShell.instance?.show();
+      state.select(convId);
+    },
+    onReply: (convId, text) => state.sendText(convId, text),
+    onMarkRead: state.markRead,
+  );
   runApp(AppScope(state: state, child: const KMessageApp()));
   DesktopShell.init(state, startHidden: args.contains(hiddenArg));
-  SingleInstance.listenForShow(dataDir, () => DesktopShell.instance?.show());
+  if (!Platform.isAndroid) SingleInstance.listenForShow(dataDir, () => DesktopShell.instance?.show());
   state.connect();
 }
 
@@ -107,10 +116,42 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
         child: Column(
           children: [
             const ConnBanner(),
-            Expanded(child: s.hasSession ? const _SplitView() : const PairingScreen()),
+            Expanded(
+              child: !s.hasSession
+                  ? const PairingScreen()
+                  : LayoutBuilder(
+                      builder: (c, box) => box.maxWidth < phoneLayoutWidth ? const PhoneView() : const _SplitView()),
+            ),
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Below this width (phones, narrow windows) one pane shows at a time.
+const phoneLayoutWidth = 700.0;
+
+/// Phone layout: chat list → conversation (or compose), one at a time. The
+/// system back gesture steps back (compose → chat → folder → inbox).
+class PhoneView extends StatelessWidget {
+  const PhoneView({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final selected = s.selectedId;
+    final Widget page = s.composing
+        ? const ComposeView(key: ValueKey('compose'))
+        : selected == null
+            ? ChatList(key: const ValueKey('list'), onOpen: s.select)
+            : ConversationView(key: ValueKey(selected), convId: selected, onBack: s.goBack);
+    return PopScope(
+      canPop: s.atRoot,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) s.goBack();
+      },
+      child: Container(color: KColors.background.resolveFrom(context), child: page),
     );
   }
 }

@@ -21,8 +21,11 @@ const _revealWidth = 72.0; // how far bubbles slide to reveal timestamps
 const _replyTrigger = 64.0; // swipe-right distance that triggers reply
 
 class ConversationView extends StatefulWidget {
-  const ConversationView({super.key, required this.convId});
+  const ConversationView({super.key, required this.convId, this.onBack});
   final String convId;
+
+  /// Phone layout: shows a back button in the header.
+  final VoidCallback? onBack;
 
   @override
   State<ConversationView> createState() => _ConversationViewState();
@@ -88,7 +91,7 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
 
     return Column(
       children: [
-        _Header(conv: conv),
+        _Header(conv: conv, onBack: widget.onBack),
         Container(height: 0.5, color: KColors.separator.resolveFrom(context)),
         Expanded(
           // Swiping left anywhere in the thread reveals timestamps (iMessage).
@@ -208,8 +211,9 @@ class _RevealRow extends AnimatedWidget {
 }
 
 class _Header extends StatelessWidget {
-  const _Header({required this.conv});
+  const _Header({required this.conv, this.onBack});
   final Conversation conv;
+  final VoidCallback? onBack;
 
   @override
   Widget build(BuildContext context) {
@@ -217,10 +221,7 @@ class _Header extends StatelessWidget {
     // discoloured band); the hairline separator under it marks the edge.
     // Clicking the name opens the chat menu (rename, block, …), like iMessage's "Name ›".
     void menu(Offset at) => showContextMenu(context, position: at, items: conversationMenu(context, conv));
-    return Container(
-      color: KColors.background.resolveFrom(context),
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      child: GestureDetector(
+    final header = GestureDetector(
         key: const ValueKey('conv-header'),
         behavior: HitTestBehavior.opaque,
         onTapUp: (d) => menu(d.globalPosition),
@@ -240,7 +241,26 @@ class _Header extends StatelessWidget {
             ]),
           ],
         ),
-      ),
+      );
+    return Container(
+      color: KColors.background.resolveFrom(context),
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: onBack == null
+          ? header
+          : Stack(children: [
+              Padding(padding: const EdgeInsets.symmetric(horizontal: 48), child: header),
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                child: CupertinoButton(
+                  key: const ValueKey('conv-back'),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  onPressed: onBack,
+                  child: const Icon(CupertinoIcons.chevron_back, size: 28),
+                ),
+              ),
+            ]),
     );
   }
 }

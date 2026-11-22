@@ -238,6 +238,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Marks a chat read (no-op if it already is), e.g. from a notification.
+  void markRead(String id) {
+    final c = _convs[id];
+    if (c != null && isUnread(c)) toggleRead(id);
+  }
+
   /// iMessage's swipe-right: toggles read/unread. "Unread" is local-only.
   void toggleRead(String id) {
     final c = _convs[id];
@@ -425,6 +431,21 @@ class AppState extends ChangeNotifier {
 
   final Set<SidebarFolder> _loading = {};
   bool get archiveLoading => _loading.contains(folder);
+
+  /// Phone navigation: true when the back gesture should leave the app.
+  bool get atRoot => !composing && selectedId == null && folder == SidebarFolder.inbox;
+
+  /// One step back on the phone layout: compose → chat → folder → inbox.
+  void goBack() {
+    if (composing) {
+      setComposing(false);
+    } else if (selectedId != null) {
+      selectedId = null;
+      notifyListeners();
+    } else if (folder != SidebarFolder.inbox) {
+      setFolder(folder == SidebarFolder.spam ? SidebarFolder.archive : SidebarFolder.inbox);
+    }
+  }
 
   void setShowArchived(bool v) => setFolder(v ? SidebarFolder.archive : SidebarFolder.inbox);
 

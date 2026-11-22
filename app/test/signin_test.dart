@@ -22,6 +22,14 @@ class FakeCore extends Kcore {
 ({String name, String value, String domain}) c(String n, String d) => (name: n, value: 'v-$n', domain: d);
 
 void main() {
+  test('cookiesFromHeader parses an Android Cookie header', () {
+    final c = cookiesFromHeader('SID=s1; HSID=h; SSID=ss; APISID=a; SAPISID=sa=x; OSID=o');
+    expect(c, isNotNull);
+    expect(c!['SAPISID'], 'sa=x', reason: 'values may contain =');
+    expect(c['OSID'], 'o');
+    expect(cookiesFromHeader('SID=s1; NID=n'), isNull, reason: 'required cookies missing');
+  });
+
   test('googleCookies keeps google.com cookies and waits for the required set', () {
     final partial = [c('SID', '.google.com'), c('HSID', '.google.com')];
     expect(googleCookies(partial), isNull);

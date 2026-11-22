@@ -490,6 +490,8 @@ class _ChatRow extends StatelessWidget {
         onTap: onTap,
         onSecondaryTapUp: (d) =>
             showContextMenu(context, position: d.globalPosition, items: conversationMenu(context, conv)),
+        onLongPressStart: (d) =>
+            showContextMenu(context, position: d.globalPosition, items: conversationMenu(context, conv)),
         child: Container(
           color: bg, // opaque so swipe buttons don't show through
           padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -602,6 +604,8 @@ class _PinSlot extends StatelessWidget {
             behavior: HitTestBehavior.opaque,
             onTap: () => onOpen(conv.id),
             onSecondaryTapUp: (d) =>
+                showContextMenu(context, position: d.globalPosition, items: conversationMenu(context, conv)),
+            onLongPressStart: (d) =>
                 showContextMenu(context, position: d.globalPosition, items: conversationMenu(context, conv)),
             child: pin,
           ),

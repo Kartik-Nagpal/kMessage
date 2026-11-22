@@ -1,14 +1,16 @@
 // Built-in Google sign-in: opens a native browser window (WebKitGTK on
-// Linux, WebView2 on Windows) on Google's sign-in page, waits until the user
+// Linux, WebView2 on Windows, Android's WebView) on Google's sign-in page, waits until the user
 // reaches messages.google.com, then reads the Google cookies straight from
 // the browser's cookie store (including HttpOnly ones) and hands them to
 // pairing. The window's profile is wiped before and after, so the cookies are
 // never left on disk by kMessage; session.json stays the only credential.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 const _signInUrl =
@@ -28,9 +30,28 @@ Map<String, String>? googleCookies(Iterable<({String name, String value, String 
   return requiredCookies.every(out.containsKey) ? out : null;
 }
 
+/// Parses a Cookie header ("a=1; b=2") from Android's cookie store, which
+/// only returns cookies that apply to google.com hosts.
+@visibleForTesting
+Map<String, String>? cookiesFromHeader(String header) => googleCookies([
+      for (final part in header.split(';'))
+        if (part.contains('='))
+          (
+            name: part.substring(0, part.indexOf('=')).trim(),
+            value: part.substring(part.indexOf('=') + 1).trim(),
+            domain: 'google.com',
+          ),
+    ]);
+
 /// Shows the sign-in window. Returns the cookies, or null if the user closed
 /// the window first.
 Future<Map<String, String>?> signInWithGoogle({required String dataDir}) async {
+  if (Platform.isAndroid) {
+    // Native screen (android/.../SignInActivity.kt); desktop_webview_window
+    // has no Android implementation.
+    final header = await const MethodChannel('kmessage/signin').invokeMethod<String>('signIn');
+    return header == null ? null : cookiesFromHeader(header);
+  }
   final windowsOpts = WindowsWebviewOptions(userDataFolder: p.join(dataDir, 'signin-webview'));
   await WebviewWindow.clearAll(windows: windowsOpts); // fresh, signed-out profile
   final webview = await WebviewWindow.create(

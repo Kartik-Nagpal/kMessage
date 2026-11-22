@@ -90,7 +90,18 @@ class DesktopShell {
   /// on later works without a restart.
   bool get trayShown => _tray != null && (!Platform.isLinux || linuxTrayHostRunning());
 
+  static (DateTime, bool)? _hostCheck;
+
+  /// Cached for a few seconds: the settings page asks on every rebuild.
   static bool linuxTrayHostRunning() {
+    final c = _hostCheck;
+    if (c != null && DateTime.now().difference(c.$1) < const Duration(seconds: 5)) return c.$2;
+    final r = _queryTrayHost();
+    _hostCheck = (DateTime.now(), r);
+    return r;
+  }
+
+  static bool _queryTrayHost() {
     try {
       final r = Process.runSync('gdbus', [
         'call', '--session', '--dest', 'org.freedesktop.DBus', '--object-path', '/org/freedesktop/DBus', //
