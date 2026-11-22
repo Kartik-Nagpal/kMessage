@@ -102,7 +102,10 @@ tinted with the phone's contact colour, otherwise).
 the window hides it to the tray so notifications keep arriving; the tray icon shows a red dot when
 there are unread chats, and its right-click menu has Show kMessage / Quit. "Start on login" adds an
 autostart entry (`~/.config/autostart/kmessage.desktop` on Linux, the Run key on Windows) that
-launches kMessage hidden (`--hidden`).
+launches kMessage hidden (`--hidden`). Stock GNOME has no tray: on Ubuntu, turn on "Ubuntu
+AppIndicators" in the Extensions app. Without a tray, closing the window quits as usual (and
+`--hidden` starts visible) so kMessage never ends up running with no way back. Only one copy runs
+per data folder; launching it again brings back the running window.
 
 **Archived chats**: the archive-box button next to the gear opens the Archived view, which pages
 through the phone's whole archive folder (cached locally, so it opens instantly next time).
@@ -196,6 +199,8 @@ Add `-loglevel debug` before the command to see libgm internals, or `-json` for 
   Google → kMessage pin sync works. To build it, capture the request messages.google.com sends
   when pinning (libgm's `manualdecrypt` tool), then add a `setPinned` call in `core/messaging.go`
   and replace the `TODO(pin-write)` in `AppState.togglePin`.
-- **Desktop app memory is above the 150 MB target**: ~311 MB for a release build at idle with an
-  empty cache (~515 MB debug). It stays flat while the history downloads (no leak seen), so the
-  cost looks fixed, probably Flutter's Linux graphics stack (unconfirmed). Phase 5 perf work.
+- **Desktop app memory is above the 150 MB target**: ~332 MB RSS (~228 MB PSS) for a release
+  build with the full 150k-message cache, flat while history downloads. Measured breakdown
+  (`/proc/<pid>/smaps`, NVIDIA GPU): ~100 MB NVIDIA driver, ~46 MB Mesa/LLVM, ~13 MB Flutter
+  engine, ~11 MB WebKitGTK (sign-in plugin), ~10 MB Go core code; the Dart heap is only ~25 MB.
+  So roughly 90 MB is kMessage itself and the rest is fixed graphics/library cost. Accepted.

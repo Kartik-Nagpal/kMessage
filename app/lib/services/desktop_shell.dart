@@ -41,14 +41,14 @@ class DesktopShell {
     shell.applyStartOnLogin();
     state.addListener(shell._onState);
     shell._onState();
-    if (startHidden && shell._tray != null && state.settings.keepInTray) shell.hide();
+    if (startHidden && shell.trayShown && state.settings.keepInTray) shell.hide();
     return instance = shell;
   }
 
   void _setUpWindow() {
     _window = WindowManager.instance.getCurrent();
     _window?.addListener((event) {
-      if (event is WindowCloseRequestedEvent && !_quitting && state.settings.keepInTray && _tray != null) {
+      if (event is WindowCloseRequestedEvent && !_quitting && state.settings.keepInTray && trayShown) {
         event.request.cancel();
         hide();
       }
@@ -81,6 +81,25 @@ class DesktopShell {
     tray.setVisible(true);
     _tray = tray;
     _menu = menu;
+  }
+
+  /// Whether the tray icon is actually on screen. On Linux the icon needs a
+  /// StatusNotifier host: stock GNOME has none unless the AppIndicator
+  /// extension is on. Without one, hiding the window would leave no way back,
+  /// so closing quits as usual. Checked each time, so turning the extension
+  /// on later works without a restart.
+  bool get trayShown => _tray != null && (!Platform.isLinux || linuxTrayHostRunning());
+
+  static bool linuxTrayHostRunning() {
+    try {
+      final r = Process.runSync('gdbus', [
+        'call', '--session', '--dest', 'org.freedesktop.DBus', '--object-path', '/org/freedesktop/DBus', //
+        '--method', 'org.freedesktop.DBus.NameHasOwner', 'org.kde.StatusNotifierWatcher',
+      ]);
+      return r.exitCode == 0 && '${r.stdout}'.contains('true');
+    } catch (_) {
+      return false; // can't tell: don't risk an invisible app
+    }
   }
 
   int _unreadCount() =>

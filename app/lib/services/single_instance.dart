@@ -10,6 +10,11 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 abstract final class SingleInstance {
+  // Must stay reachable for the life of the process: if the file object is
+  // collected, Dart's finalizer closes it and the lock silently goes away.
+  // The pragma stops the release (AOT) compiler from dropping this field,
+  // which it otherwise does because nothing reads it.
+  @pragma('vm:entry-point')
   static RandomAccessFile? _lock;
 
   /// Takes the lock for [dataDir]; false if another kMessage holds it.

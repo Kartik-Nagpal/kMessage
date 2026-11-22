@@ -155,6 +155,10 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 CupertinoListSection.insetGrouped(
                   header: const Text('DESKTOP'),
+                  footer: DesktopShell.instance == null || DesktopShell.instance!.trayShown
+                      ? null
+                      : const Text('No tray found, so closing the window quits kMessage. On Ubuntu, turn on '
+                          '"Ubuntu AppIndicators" in the Extensions app to get the tray icon.'),
                   children: [
                     CupertinoListTile(
                       title: const Text('Keep running in tray'),
