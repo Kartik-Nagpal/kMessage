@@ -18,6 +18,7 @@ import 'ui/chat_list.dart';
 import 'ui/compose_view.dart';
 import 'ui/conn_banner.dart';
 import 'ui/conversation_view.dart';
+import 'ui/motion.dart';
 import 'ui/pairing_screen.dart';
 import 'ui/theme.dart';
 
@@ -69,6 +70,7 @@ class KMessageApp extends StatelessWidget {
     return CupertinoApp(
       title: 'kMessage',
       debugShowCheckedModeBanner: false,
+      scrollBehavior: const KScrollBehavior(),
       theme: CupertinoThemeData(
         primaryColor: KColors.rcsBlue,
         brightness: switch (st.theme) {
@@ -167,7 +169,7 @@ class PhoneView extends StatelessWidget {
     final Widget page = s.composing
         ? const ComposeView(key: ValueKey('compose'))
         : selected == null
-            ? ChatList(key: const ValueKey('list'), onOpen: s.select)
+            ? ChatList(key: const ValueKey('list'), onOpen: s.select, compact: true)
             : ConversationView(key: ValueKey(selected), convId: selected, onBack: s.goBack);
     return PopScope(
       canPop: s.atRoot,

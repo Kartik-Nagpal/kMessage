@@ -8,6 +8,7 @@ import 'package:kmessage/data/models.dart';
 import 'package:kmessage/main.dart';
 import 'package:kmessage/state/app_state.dart';
 import 'package:kmessage/ui/app_scope.dart';
+import 'package:kmessage/ui/chat_list.dart';
 import 'package:kmessage/ui/motion.dart';
 
 class FakeCore extends Kcore {
@@ -105,5 +106,43 @@ void main() {
     await t.pumpAndSettle();
     expect(t.getTopLeft(find.text('Swipe me')).dx, closeTo(x0, 0.6));
     s.dispose();
+  });
+
+  group('search field', () {
+    setUp(() {
+      final now = DateTime.now().toUtc();
+      db.upsertConversations([
+        for (var i = 0; i < 30; i++)
+          Conversation({'id': 'x$i', 'name': 'Person $i', 'lastMessageAt': now.subtract(Duration(minutes: i)).toIso8601String()}),
+      ]);
+    });
+
+    double searchTop(WidgetTester t) => t.getTopLeft(find.byType(CupertinoSearchTextField, skipOffstage: false)).dy;
+    double titleBottom(WidgetTester t) => t.getBottomLeft(find.text('Messages')).dy;
+
+    testWidgets('phone: tucked away above the list until pulled down', (t) async {
+      final s = await pumpPhone(t);
+      await t.pumpAndSettle();
+      expect(searchTop(t), lessThan(titleBottom(t))); // scrolled up under the header
+      await t.drag(find.text('Person 3'), const Offset(0, 300));
+      await t.pumpAndSettle();
+      expect(searchTop(t), greaterThanOrEqualTo(titleBottom(t)));
+      // Scrolling up past half its height leaves it partly shown; it snaps away.
+      await t.drag(find.text('Person 3'), const Offset(0, -45)); // ~27px after drag slop
+      await t.pumpAndSettle();
+      expect(searchTop(t), lessThan(titleBottom(t)));
+      s.dispose();
+    });
+
+    testWidgets('desktop: always visible', (t) async {
+      final s = AppState(FakeCore(), db, hasSession: true, dataDir: dir.path);
+      t.view.physicalSize = const Size(1200, 800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(AppScope(state: s, child: CupertinoApp(home: CupertinoPageScaffold(child: ChatList(onOpen: (_) {})))));
+      await t.pumpAndSettle();
+      expect(searchTop(t), greaterThanOrEqualTo(titleBottom(t)));
+      s.dispose();
+    });
   });
 }

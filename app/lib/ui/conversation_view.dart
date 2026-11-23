@@ -117,6 +117,11 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
               controller: _scroll,
               listController: _list,
               reverse: true,
+              // Phone: dragging the thread hides the keyboard (Flutter can't
+              // make it follow the finger as iOS does).
+              keyboardDismissBehavior: widget.onBack != null && Platform.isAndroid
+                  ? ScrollViewKeyboardDismissBehavior.onDrag
+                  : ScrollViewKeyboardDismissBehavior.manual,
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
               itemCount: msgs.length + 1 + (typing ? 1 : 0),
               itemBuilder: (context, i) {

@@ -1,5 +1,6 @@
 import 'dart:io' show Platform;
 
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoScrollBehavior;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
@@ -69,4 +70,14 @@ abstract final class Haptics {
 
   /// Something lifts off the page (long-press menu, dragging a pin).
   static void lift() => play(HapticKind.lift);
+}
+
+/// iOS scrolling everywhere: lists bounce at both ends, even when their
+/// content is shorter than the screen.
+class KScrollBehavior extends CupertinoScrollBehavior {
+  const KScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) =>
+      const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics());
 }

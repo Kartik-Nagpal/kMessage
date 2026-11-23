@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -13,8 +15,16 @@ import 'theme.dart';
 
 /// Sidebar: iMessage pinned-bubble grid above the swipeable conversation list.
 class ChatList extends StatefulWidget {
-  const ChatList({super.key, required this.onOpen});
+  const ChatList({super.key, required this.onOpen, this.folder, this.compact = false});
   final ValueChanged<String> onOpen;
+
+  /// Which folder this list shows; defaults to the app's current folder.
+  /// The phone layout passes it so the inbox can sit under Archived.
+  final SidebarFolder? folder;
+
+  /// Phone layout: the search field hides above the list until pulled down,
+  /// and dragging the list hides the keyboard (Android).
+  final bool compact;
 
   /// Focused by Ctrl+F.
   static final searchFocus = FocusNode(debugLabel: 'search');
@@ -25,10 +35,55 @@ class ChatList extends StatefulWidget {
 
 class _ChatListState extends State<ChatList> {
   final _search = TextEditingController();
+  final _scroll = ScrollController();
+  final _searchKey = GlobalKey();
+
+  double get _searchHeight => _searchKey.currentContext?.size?.height ?? 0;
+  bool get _searchInUse => _search.text.isNotEmpty || ChatList.searchFocus.hasFocus;
+
+  @override
+  void initState() {
+    super.initState();
+    // iOS Messages: the list opens with the search field tucked away above it.
+    if (widget.compact) {
+      ChatList.searchFocus.addListener(_onSearchFocus);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _scroll.hasClients && !_searchInUse) {
+          _scroll.jumpTo(_searchHeight.clamp(0, _scroll.position.maxScrollExtent));
+        }
+      });
+    }
+  }
+
+  // Focusing search (e.g. Ctrl+F) while it's tucked away brings it back.
+  void _onSearchFocus() {
+    if (ChatList.searchFocus.hasFocus && _scroll.hasClients && _scroll.position.pixels > 0) {
+      _scroll.animateTo(0, duration: const Duration(milliseconds: 280), curve: Curves.easeOutCubic);
+    }
+  }
+
+  /// When a scroll stops with the search field half showing, finish the
+  /// motion: reveal it fully or tuck it away, whichever is nearer.
+  bool _snapSearch(ScrollEndNotification n) {
+    final h = _searchHeight;
+    if (!widget.compact || n.depth != 0 || h == 0 || !_scroll.hasClients) return false;
+    final px = _scroll.position.pixels;
+    if (px > 0.5 && px < h - 0.5) {
+      final target = px < h / 2 || _searchInUse ? 0.0 : h;
+      Future.microtask(() {
+        if (mounted && _scroll.hasClients) {
+          _scroll.animateTo(target, duration: const Duration(milliseconds: 280), curve: Curves.easeOutCubic);
+        }
+      });
+    }
+    return false;
+  }
 
   @override
   void dispose() {
     _search.dispose();
+    ChatList.searchFocus.removeListener(_onSearchFocus);
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -41,129 +96,142 @@ class _ChatListState extends State<ChatList> {
   Widget build(BuildContext context) {
     final onOpen = widget.onOpen;
     final s = AppScope.of(context);
-    final folder = s.folder;
+    final folder = widget.folder ?? s.folder;
     final archive = folder != SidebarFolder.inbox;
     final query = archive ? '' : _search.text.trim();
     final convs = archive ? s.folderConversations : s.conversations;
     final pins = archive ? const <Conversation>[] : s.pinnedConversations;
     final titleStyle = KText.title(context).copyWith(fontSize: 26, fontWeight: FontWeight.w700);
     final iconColor = KColors.secondaryText.resolveFrom(context);
-    return CustomScrollView(
-      slivers: [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(archive ? 4 : 16, 14, 12, 8),
-            child: Row(children: [
-              if (archive)
-                CupertinoButton(
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(32, 32),
-                  onPressed: () =>
-                      s.setFolder(folder == SidebarFolder.spam ? SidebarFolder.archive : SidebarFolder.inbox),
-                  child: const Icon(CupertinoIcons.chevron_back, size: 24),
-                ),
-              Expanded(
-                child: Text(
-                    switch (folder) {
-                      SidebarFolder.inbox => 'Messages',
-                      SidebarFolder.archive => 'Archived',
-                      SidebarFolder.spam => 'Spam & Blocked',
-                    },
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: titleStyle),
-              ),
-              if (archive && s.archiveLoading) const CupertinoActivityIndicator(),
-              if (!archive) ...[
-                GestureDetector(
-                  key: const ValueKey('compose-button'),
-                  onTap: () => s.setComposing(true),
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Icon(CupertinoIcons.square_pencil, size: 22, color: iconColor),
+    final header = Padding(
+      padding: EdgeInsets.fromLTRB(archive ? 4 : 16, 14, 12, 8),
+      child: Row(children: [
+        if (archive)
+          CupertinoButton(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            minimumSize: const Size(32, 32),
+            onPressed: () =>
+                s.setFolder(folder == SidebarFolder.spam ? SidebarFolder.archive : SidebarFolder.inbox),
+            child: const Icon(CupertinoIcons.chevron_back, size: 24),
+          ),
+        Expanded(
+          child: Text(
+              switch (folder) {
+                SidebarFolder.inbox => 'Messages',
+                SidebarFolder.archive => 'Archived',
+                SidebarFolder.spam => 'Spam & Blocked',
+              },
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: titleStyle),
+        ),
+        if (archive && s.archiveLoading) const CupertinoActivityIndicator(),
+        if (!archive) ...[
+          GestureDetector(
+            key: const ValueKey('compose-button'),
+            onTap: () => s.setComposing(true),
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Icon(CupertinoIcons.square_pencil, size: 22, color: iconColor),
+            ),
+          ),
+          const SizedBox(width: 4),
+          GestureDetector(
+            key: const ValueKey('archived-button'),
+            onTap: () => s.setShowArchived(true),
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: Icon(CupertinoIcons.archivebox, size: 22, color: iconColor),
+            ),
+          ),
+          const SizedBox(width: 4),
+          const SettingsButton(),
+        ],
+      ]),
+    );
+    return Column(
+      children: [
+        header,
+        Expanded(
+          child: NotificationListener<ScrollEndNotification>(
+            onNotification: _snapSearch,
+            child: CustomScrollView(
+              controller: _scroll,
+              keyboardDismissBehavior: widget.compact && Platform.isAndroid
+                  ? ScrollViewKeyboardDismissBehavior.onDrag
+                  : ScrollViewKeyboardDismissBehavior.manual,
+              slivers: [
+                if (!archive)
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      key: _searchKey,
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                      child: CallbackShortcuts(
+                        bindings: {const SingleActivator(LogicalKeyboardKey.escape): _clearSearch},
+                        child: CupertinoSearchTextField(
+                          controller: _search,
+                          focusNode: ChatList.searchFocus,
+                          placeholder: 'Search',
+                          onChanged: (_) => setState(() {}),
+                          onSuffixTap: _clearSearch,
+                        ),
+                      ),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 4),
-                GestureDetector(
-                  key: const ValueKey('archived-button'),
-                  onTap: () => s.setShowArchived(true),
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Icon(CupertinoIcons.archivebox, size: 22, color: iconColor),
+                if (query.isNotEmpty)
+                  ...SearchResultsSlivers.build(context, s, query, onOpen)
+                else ...[
+                if (folder == SidebarFolder.archive)
+                  SliverToBoxAdapter(
+                    child: GestureDetector(
+                      key: const ValueKey('spam-entry'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => s.setFolder(SidebarFolder.spam),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 6, 16, 10),
+                        child: Row(children: [
+                          Icon(CupertinoIcons.hand_raised, size: 18, color: iconColor),
+                          const SizedBox(width: 10),
+                          Expanded(child: Text('Spam & Blocked', style: KText.title(context).copyWith(fontSize: 15))),
+                          Icon(CupertinoIcons.chevron_forward, size: 16, color: iconColor),
+                        ]),
+                      ),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 4),
-                const SettingsButton(),
+                if (pins.isNotEmpty) SliverToBoxAdapter(child: PinnedGrid(pins: pins, onOpen: onOpen)),
+                const SliverToBoxAdapter(child: SizedBox(height: 6)),
+                if (convs.isEmpty && pins.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(
+                      child: Text(
+                        switch (folder) {
+                          SidebarFolder.inbox => 'No conversations yet',
+                          SidebarFolder.archive => s.archiveLoading ? 'Loading archived chats…' : 'No archived chats',
+                          SidebarFolder.spam => s.archiveLoading ? 'Loading…' : 'No spam or blocked chats',
+                        },
+                        style: KText.secondary(context),
+                      ),
+                    ),
+                  )
+                else
+                  SliverFixedExtentList(
+                    itemExtent: 76 * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.0),
+                    delegate: SliverChildBuilderDelegate(
+                      childCount: convs.length,
+                      (context, i) => _ChatRow(
+                        key: ValueKey(convs[i].id),
+                        conv: convs[i],
+                        selected: convs[i].id == s.selectedId,
+                        onTap: () => onOpen(convs[i].id),
+                      ),
+                    ),
+                  ),
+                ],
               ],
-            ]),
+            ),
           ),
         ),
-        if (!archive)
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: CallbackShortcuts(
-                bindings: {const SingleActivator(LogicalKeyboardKey.escape): _clearSearch},
-                child: CupertinoSearchTextField(
-                  controller: _search,
-                  focusNode: ChatList.searchFocus,
-                  placeholder: 'Search',
-                  onChanged: (_) => setState(() {}),
-                  onSuffixTap: _clearSearch,
-                ),
-              ),
-            ),
-          ),
-        if (query.isNotEmpty)
-          ...SearchResultsSlivers.build(context, s, query, onOpen)
-        else ...[
-        if (folder == SidebarFolder.archive)
-          SliverToBoxAdapter(
-            child: GestureDetector(
-              key: const ValueKey('spam-entry'),
-              behavior: HitTestBehavior.opaque,
-              onTap: () => s.setFolder(SidebarFolder.spam),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 6, 16, 10),
-                child: Row(children: [
-                  Icon(CupertinoIcons.hand_raised, size: 18, color: iconColor),
-                  const SizedBox(width: 10),
-                  Expanded(child: Text('Spam & Blocked', style: KText.title(context).copyWith(fontSize: 15))),
-                  Icon(CupertinoIcons.chevron_forward, size: 16, color: iconColor),
-                ]),
-              ),
-            ),
-          ),
-        if (pins.isNotEmpty) SliverToBoxAdapter(child: PinnedGrid(pins: pins, onOpen: onOpen)),
-        const SliverToBoxAdapter(child: SizedBox(height: 6)),
-        if (convs.isEmpty && pins.isEmpty)
-          SliverFillRemaining(
-            hasScrollBody: false,
-            child: Center(
-              child: Text(
-                switch (folder) {
-                  SidebarFolder.inbox => 'No conversations yet',
-                  SidebarFolder.archive => s.archiveLoading ? 'Loading archived chats…' : 'No archived chats',
-                  SidebarFolder.spam => s.archiveLoading ? 'Loading…' : 'No spam or blocked chats',
-                },
-                style: KText.secondary(context),
-              ),
-            ),
-          )
-        else
-          SliverFixedExtentList(
-            itemExtent: 76 * MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 2.0),
-            delegate: SliverChildBuilderDelegate(
-              childCount: convs.length,
-              (context, i) => _ChatRow(
-                key: ValueKey(convs[i].id),
-                conv: convs[i],
-                selected: convs[i].id == s.selectedId,
-                onTap: () => onOpen(convs[i].id),
-              ),
-            ),
-          ),
-        ],
       ],
     );
   }
