@@ -1,13 +1,13 @@
 # kMessage
 
-iMessage-style client for Google Messages (Linux/Windows first, Android later).
+iMessage-style client for Google Messages on Linux, Windows and Android.
 It speaks the Messages-for-Web protocol directly via [libgm](https://github.com/mautrix/gmessages/tree/main/pkg/libgm).
 
 ```
 core/            Go module "kcore": stable wrapper around libgm
 core/cmd/kcli/   Phase 0 dev CLI
 core/ffi/        C ABI (libkcore.so / kcore.dll) loaded by the Flutter app via dart:ffi
-app/             Flutter desktop app (Linux now, Windows next, Android in Phase 4)
+app/             Flutter app (Linux, Windows, Android)
 ```
 
 ## Build
@@ -150,6 +150,56 @@ Flutter can't cross-compile a Windows app from Linux, so the app is built on the
 **Windows test checklist**: Sign in with Google pairs · notifications appear (and clicking opens
 the chat) · trackpad two-finger swipes on chat rows · tray icon + close-to-tray · Start on login
 (check Task Manager → Startup apps) · search works after history download.
+
+## Android
+
+Same Flutter app and Go core: Gradle cross-compiles `core/ffi` into `libkcore.so` (arm64-v8a and
+x86_64, 16 KB page aligned) with the NDK, and Dart loads it through the same dart:ffi bridge as
+desktop. Below 700 px wide the app shows one pane at a time (list → chat or compose; back button
+and the system back gesture), and long-press opens the menus right-click opens on desktop.
+
+**Toolchain** (all under `~/.local`, no root): Android SDK at `~/.local/android` (cmdline-tools,
+`platform-tools`, `platforms/android-36` and `android-37.0` — flutter_local_notifications needs
+compileSdk 37 — `build-tools/36.0.0`, `ndk/28.2.13676358`), and a JDK at `~/.local/jdk`
+(Temurin 21; Gradle needs `javac`). Point Flutter at them once:
+
+```sh
+flutter config --android-sdk ~/.local/android --jdk-dir ~/.local/jdk
+cd app
+flutter build apk --debug                       # or --release (debug-signed for now)
+adb install -r --user 0 build/app/outputs/flutter-apk/app-debug.apk
+```
+
+`--user 0` matters on Samsung phones with Secure Folder (another Android user adb can't reach).
+
+**Signing in**: **Sign in with Google** opens a native WebView screen (`SignInActivity.kt`) that
+presents a plain Chrome user agent, reads the Google cookies from Android's cookie store once
+messages.google.com loads, and wipes them before and after. Then confirm the emoji in Google
+Messages as on desktop. Each device pairs separately; the phone and desktop sessions coexist
+(tested side by side: neither knocks the other off).
+
+**Background notifications** (Settings → Background notifications). kMessage has no push
+service of its own, so:
+1. Turn on **Notification access** for kMessage. Android then keeps kMessage's process running,
+   and kMessage starts its connection there (also after a reboot or update), so messages
+   normally arrive live even with the app closed and the phone locked.
+2. If the connection has dropped anyway, each Google Messages message notification wakes
+   kMessage (`GmListener.kt`): a short foreground service reconnects, the server replays what
+   was missed, and kMessage notifies. Google's notification is dismissed only after that
+   catch-up succeeds, so a failed fetch never hides a message. The listener only looks at the
+   notification's package and category, never its content.
+3. Set Google Messages' message notifications to **Silent** (not Off, or the listener can't see
+   them), and kMessage's battery use to **Unrestricted**.
+
+Notifications have inline **Reply** and **Mark as Read**. Replayed messages newer than the last
+one seen notify once each, even across restarts. Data lives in the app's private storage.
+
+**History download** runs only on Wi-Fi while charging; Settings shows why it is waiting.
+
+**Not yet confirmed on a real device**: the wake-up path (2) in practice — a test message sent to
+yourself didn't produce a Google Messages notification, so it hasn't fired yet (logcat tag
+`kmessage-listener` shows it) — and whether Samsung's battery management closes the live
+connection overnight.
 
 ## Phase 0 runbook
 
