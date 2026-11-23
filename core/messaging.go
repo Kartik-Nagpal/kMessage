@@ -357,3 +357,18 @@ func (c *Core) DownloadMedia(ctx context.Context, m Media, w io.Writer) error {
 	_, err = io.Copy(w, rc)
 	return err
 }
+
+// RequestFullMedia asks the phone to upload an attachment it only sent a
+// thumbnail (or nothing) for. The phone answers with a message update that
+// carries the media ID; there's no direct reply.
+func (c *Core) RequestFullMedia(ctx context.Context, messageID, actionMessageID string) error {
+	if messageID == "" || actionMessageID == "" {
+		return fmt.Errorf("message and action message IDs required")
+	}
+	cli, err := c.client()
+	if err != nil {
+		return err
+	}
+	_, err = cli.GetFullSizeImage(ctx, messageID, actionMessageID)
+	return err
+}

@@ -146,10 +146,17 @@ class LocalDb {
         'RETURNING rowid');
     final ftsDel = _db.prepare('DELETE FROM messages_fts WHERE rowid = ?');
     final ftsIns = _db.prepare('INSERT INTO messages_fts(rowid, text) VALUES (?, ?)');
+    final prev = _db.prepare('SELECT json FROM messages WHERE id = ?');
     _db.execute('BEGIN');
     try {
-      for (final m in msgs) {
+      for (var m in msgs) {
         if (m.isPending) continue; // optimistic bubbles are memory-only
+        if (m.media.any((x) => !x.hasFull)) {
+          final row = prev.select([m.id]);
+          if (row.isNotEmpty) {
+            m = Message.keepMedia(m, Message(jsonDecode(row.first.columnAt(0) as String) as Map<String, dynamic>));
+          }
+        }
         final rowid = stmt.select(
             [m.id, m.conversationId, m.timestamp.microsecondsSinceEpoch, m.tmpId, jsonEncode(m.json)]).first.columnAt(0);
         ftsDel.execute([rowid]);
@@ -164,6 +171,7 @@ class LocalDb {
       stmt.close();
       ftsDel.close();
       ftsIns.close();
+      prev.close();
     }
   }
 

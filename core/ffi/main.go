@@ -327,6 +327,15 @@ func dispatch(method string, raw json.RawMessage) (any, error) {
 		defer cancel()
 		return nil, core.SetMuted(ctx, p.ConvID, p.Muted)
 
+	case "requestFullMedia":
+		// Asks the phone to upload a full-size attachment; it arrives as a message update.
+		if p.Media == nil {
+			return nil, fmt.Errorf("media required")
+		}
+		ctx, cancel := callCtx(30 * time.Second)
+		defer cancel()
+		return nil, core.RequestFullMedia(ctx, p.MsgID, p.Media.ActionMessageID)
+
 	case "downloadMedia":
 		// Downloads to p.Path (the app picks a cache path) and returns it.
 		if p.Media == nil || p.Path == "" {

@@ -50,7 +50,7 @@ class Thread {
     if (m.tmpId.isNotEmpty) messages.removeWhere((x) => x.isPending && x.tmpId == m.tmpId);
     final i = messages.indexWhere((x) => x.id == m.id);
     if (i >= 0) {
-      messages[i] = m;
+      messages[i] = Message.keepMedia(m, messages[i]);
     } else {
       messages.add(m);
     }
@@ -381,6 +381,29 @@ class AppState extends ChangeNotifier {
     } on KcoreException catch (e) {
       _error(e);
     }
+  }
+
+  final Set<String> _fullRequested = {};
+  Future<void> _fullQueue = Future.value();
+
+  /// Asks the phone (once per session) to upload the full-size file for a
+  /// picture it only sent a thumbnail or nothing for. The result arrives as
+  /// a message update, which replaces the bubble's media. Requests go out
+  /// one at a time so scrolling an old chat doesn't flood the phone.
+  void requestFullMedia(String messageId, Media media, {bool retry = false}) {
+    final key = '$messageId/${media.actionMessageId}';
+    if (media.hasFull || media.actionMessageId.isEmpty || messageId.isEmpty) return;
+    if (retry) _fullRequested.remove(key);
+    if (conn != ConnState.connected || !_fullRequested.add(key)) return;
+    _fullQueue = _fullQueue.then((_) async {
+      try {
+        await core.call('requestFullMedia', {'msgId': messageId, 'media': media.json});
+      } on KcoreException catch (e) {
+        _fullRequested.remove(key); // try again on a later rebuild
+        debugPrint('full media request failed: $e');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    });
   }
 
   /// Downloads (once) and returns a local path for a media attachment.
@@ -1096,7 +1119,10 @@ class AppState extends ChangeNotifier {
       _notifyMark = m.timestamp.toUtc();
       db.setKv('notify_mark', _notifyMark.toIso8601String());
     }
-    if (old && !unseen) return;
+    // Not new: replayed history, or a live update to an older message (e.g. a
+    // full-size picture the phone uploaded on request). A just-arrived message
+    // that raced an even newer one still notifies.
+    if (!unseen && (old || DateTime.now().difference(m.timestamp) > const Duration(minutes: 2))) return;
     if (!settings.notifications || m.isTombstone || m.isDeleted) return;
     if (!_notified.add(m.id)) return; // once per message
     if (_muted.contains(m.conversationId)) return;

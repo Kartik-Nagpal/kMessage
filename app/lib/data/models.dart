@@ -69,6 +69,19 @@ class Media {
   int get width => json['width'] as int? ?? 0;
   int get height => json['height'] as int? ?? 0;
   bool get isImage => mimeType.startsWith('image/');
+  String get actionMessageId => json['actionMessageId'] as String? ?? '';
+
+  /// The phone often sends only a thumbnail (or nothing) for older pictures;
+  /// the full file needs a `requestFullMedia` round trip.
+  bool get hasFull => id.isNotEmpty && (json['key'] as String? ?? '').isNotEmpty;
+
+  /// The preview thumbnail as its own downloadable media, if the phone sent one.
+  Media? get thumbnail {
+    final tid = json['thumbnailId'] as String? ?? '';
+    final tkey = json['thumbnailKey'] as String? ?? '';
+    if (tid.isEmpty || tkey.isEmpty) return null;
+    return Media({'id': tid, 'key': tkey, 'mimeType': 'image/jpeg'});
+  }
 }
 
 class Reaction {
@@ -109,6 +122,32 @@ class Message {
   bool get isTombstone => status == 'tombstone';
   bool get isDeleted => status == 'deleted';
   bool get isSms => transport == 'sms' || transport == 'mms';
+  /// [newer] with any media part that lost its full ID (a later update or a
+  /// re-fetched history page) filled back in from [older].
+  static Message keepMedia(Message newer, Message? older) {
+    if (older == null) return newer;
+    final parts = newer.json['media'] as List?;
+    final oldParts = older.json['media'] as List?;
+    if (parts == null || oldParts == null) return newer;
+    final known = <String, Map<String, dynamic>>{
+      for (final o in oldParts.cast<Map<String, dynamic>>())
+        if (Media(o).hasFull && Media(o).actionMessageId.isNotEmpty) Media(o).actionMessageId: o
+    };
+    if (known.isEmpty) return newer;
+    var changed = false;
+    final merged = [
+      for (final n in parts.cast<Map<String, dynamic>>())
+        if (!Media(n).hasFull && known.containsKey(Media(n).actionMessageId))
+          (() {
+            changed = true;
+            return known[Media(n).actionMessageId]!;
+          })()
+        else
+          n
+    ];
+    return changed ? Message({...newer.json, 'media': merged}) : newer;
+  }
+
   List<Media> get media => [
         for (final m in (json['media'] as List? ?? const [])) Media(m as Map<String, dynamic>)
       ];

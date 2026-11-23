@@ -548,7 +548,7 @@ class _BubbleBody extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       for (final img in images)
-                        Padding(padding: const EdgeInsets.only(bottom: 2), child: _MediaImage(media: img)),
+                        Padding(padding: const EdgeInsets.only(bottom: 2), child: _MediaImage(media: img, messageId: m.id)),
                       if (text.isNotEmpty || files.isNotEmpty)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
@@ -626,17 +626,37 @@ class _ReplyQuote extends StatelessWidget {
 
 /// Inline image that downloads (once, cached on disk) and opens a viewer on tap.
 class _MediaImage extends StatelessWidget {
-  const _MediaImage({required this.media});
+  const _MediaImage({required this.media, required this.messageId});
   final Media media;
+  final String messageId;
 
   @override
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     final aspect = media.width > 0 && media.height > 0 ? media.width / media.height : 4 / 3;
+    // Older pictures often come with only a thumbnail (or nothing): show the
+    // thumbnail and ask the phone for the full file, which replaces it when
+    // the phone's update arrives.
+    if (!media.hasFull) s.requestFullMedia(messageId, media);
+    final shown = media.hasFull ? media : media.thumbnail;
     return FutureBuilder<String?>(
-      future: s.mediaFile(media),
+      key: ValueKey(shown?.id),
+      future: shown == null ? Future.value(null) : s.mediaFile(shown),
       builder: (context, snap) {
         final path = snap.data;
+        final Widget placeholder;
+        if (snap.connectionState != ConnectionState.done) {
+          placeholder = const CupertinoActivityIndicator();
+        } else if (shown == null) {
+          // Waiting on the phone; tap asks again.
+          placeholder = GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => s.requestFullMedia(messageId, media, retry: true),
+            child: Center(child: Icon(CupertinoIcons.photo, color: KColors.secondaryText.resolveFrom(context))),
+          );
+        } else {
+          placeholder = Icon(CupertinoIcons.exclamationmark_triangle, color: KColors.secondaryText.resolveFrom(context));
+        }
         return ClipRRect(
           borderRadius: BorderRadius.circular(16),
           child: SizedBox(
@@ -647,9 +667,7 @@ class _MediaImage extends StatelessWidget {
                   ? Container(
                       color: KColors.incomingBubble.resolveFrom(context),
                       alignment: Alignment.center,
-                      child: snap.connectionState == ConnectionState.done
-                          ? Icon(CupertinoIcons.exclamationmark_triangle, color: KColors.secondaryText.resolveFrom(context))
-                          : const CupertinoActivityIndicator(),
+                      child: placeholder,
                     )
                   : GestureDetector(
                       onTap: () => _openViewer(context, path),
