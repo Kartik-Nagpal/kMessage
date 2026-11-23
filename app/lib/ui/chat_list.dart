@@ -6,6 +6,7 @@ import '../state/app_state.dart';
 import '../state/settings.dart';
 import 'app_scope.dart';
 import 'context_menu.dart';
+import 'motion.dart';
 import 'settings_page.dart';
 import 'swipe_actions.dart';
 import 'theme.dart';
@@ -591,13 +592,19 @@ class _PinSlot extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
     return DragTarget<String>(
-      onWillAcceptWithDetails: (d) => d.data != conv.id,
+      onWillAcceptWithDetails: (d) {
+        if (d.data == conv.id) return false;
+        Haptics.tick(); // the dragged pin moved over a new slot
+        return true;
+      },
       onAcceptWithDetails: (d) => s.movePin(d.data, index),
       builder: (context, candidates, _) {
         final pin = _PinBubble(conv: conv, state: s, highlight: candidates.isNotEmpty);
         return LongPressDraggable<String>(
           data: conv.id,
           delay: const Duration(milliseconds: 250),
+          hapticFeedbackOnStart: false,
+          onDragStarted: Haptics.lift,
           feedback: Opacity(opacity: 0.85, child: SizedBox(width: 90, child: pin)),
           childWhenDragging: Opacity(opacity: 0.3, child: pin),
           child: GestureDetector(

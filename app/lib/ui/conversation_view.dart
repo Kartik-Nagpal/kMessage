@@ -11,6 +11,7 @@ import '../state/app_state.dart';
 import 'app_scope.dart';
 import 'chat_list.dart' show conversationMenu;
 import 'context_menu.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 /// iMessage's six tapbacks, mapped to Google's native reaction types so they
@@ -51,8 +52,8 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
   }
 
   /// 0…_revealWidth: how far all bubbles are shifted left to show times.
-  late final AnimationController _reveal =
-      AnimationController(vsync: this, lowerBound: 0, upperBound: _revealWidth);
+  late final AnimationController _reveal = AnimationController.unbounded(vsync: this);
+  double _revealRaw = 0; // finger travel before rubber-banding
 
   @override
   void initState() {
@@ -73,8 +74,21 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
     super.dispose();
   }
 
-  void _revealBy(double dx) => _reveal.value = (_reveal.value - dx).clamp(0, _revealWidth);
-  void _revealEnd() => _reveal.animateBack(0, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+  void _revealBy(double dx) {
+    if (_reveal.isAnimating) {
+      // Caught mid spring-back: continue from where the bubbles are.
+      _reveal.stop();
+      _revealRaw = unRubber(_reveal.value.clamp(0, double.infinity), 0, _revealWidth, 240);
+    }
+    _revealRaw = (_revealRaw - dx).clamp(0, double.infinity);
+    // Gives way freely up to the timestamp column, then rubber-bands.
+    _reveal.value = rubberClamp(_revealRaw, 0, _revealWidth, 240);
+  }
+
+  void _revealEnd([double velocity = 0]) {
+    _revealRaw = 0;
+    springTo(_reveal, 0, velocity: -velocity);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -97,7 +111,7 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
           // Swiping left anywhere in the thread reveals timestamps (iMessage).
           child: GestureDetector(
             onHorizontalDragUpdate: (d) => _revealBy(d.delta.dx),
-            onHorizontalDragEnd: (_) => _revealEnd(),
+            onHorizontalDragEnd: (d) => _revealEnd(d.primaryVelocity ?? 0),
             onHorizontalDragCancel: _revealEnd,
             child: SuperListView.builder(
               controller: _scroll,
@@ -298,15 +312,27 @@ class _MessageBubble extends StatefulWidget {
   final String myId;
   final String? senderName;
   final ValueChanged<double> onRevealDrag;
-  final VoidCallback onRevealEnd;
+  final void Function([double velocity]) onRevealEnd;
 
   @override
   State<_MessageBubble> createState() => _MessageBubbleState();
 }
 
-class _MessageBubbleState extends State<_MessageBubble> {
+class _MessageBubbleState extends State<_MessageBubble> with SingleTickerProviderStateMixin {
   bool _hover = false;
-  double _replyDrag = 0;
+  // Swipe-to-reply offset; created on first use (most bubbles never swipe).
+  AnimationController? _replyCtrl;
+  AnimationController get _reply => _replyCtrl ??= AnimationController.unbounded(vsync: this)
+    ..addListener(() => setState(() {}));
+  double get _replyDrag => _replyCtrl?.value ?? 0;
+  double _replyRaw = 0;
+  bool _replyArmed = false;
+
+  @override
+  void dispose() {
+    _replyCtrl?.dispose();
+    super.dispose();
+  }
   bool _draggingReply = false;
   bool _decided = false; // drag direction locked for this gesture
 
@@ -369,7 +395,11 @@ class _MessageBubbleState extends State<_MessageBubble> {
         onDoubleTap: canInteract ? _openTapbacks : null,
         onSecondaryTapUp: canInteract ? (d) => _openMenu(d.globalPosition) : null,
         onLongPressStart: canInteract ? (d) => _openMenu(d.globalPosition) : null,
-        onHorizontalDragStart: (_) => _decided = false,
+        onHorizontalDragStart: (_) {
+          _decided = false;
+          _replyCtrl?.stop();
+          _replyRaw = unRubber(_replyDrag.clamp(0, double.infinity), 0, _replyTrigger, 160);
+        },
         onHorizontalDragUpdate: (d) {
           // Right → reply on this bubble; left → timestamp reveal for the thread.
           if (!_decided) {
@@ -377,26 +407,31 @@ class _MessageBubbleState extends State<_MessageBubble> {
             _decided = true;
           }
           if (_draggingReply) {
-            setState(() => _replyDrag = (_replyDrag + d.delta.dx).clamp(0, _replyTrigger * 1.4));
+            _replyRaw = (_replyRaw + d.delta.dx).clamp(0, double.infinity);
+            _reply.value = rubberClamp(_replyRaw, 0, _replyTrigger, 160);
+            // iOS ticks the moment the reply arms, and again if you back off.
+            final armed = _replyRaw >= _replyTrigger;
+            if (armed != _replyArmed) {
+              _replyArmed = armed;
+              armed ? Haptics.arm() : Haptics.tick();
+            }
           } else {
             widget.onRevealDrag(d.delta.dx);
           }
         },
-        onHorizontalDragEnd: (_) {
+        onHorizontalDragEnd: (d) {
           if (_draggingReply) {
-            if (_replyDrag >= _replyTrigger) {
-              HapticFeedback.lightImpact();
-              AppScope.read(context).setReplyTo(m.conversationId, m);
-            }
-            setState(() => _replyDrag = 0);
+            if (_replyArmed) AppScope.read(context).setReplyTo(m.conversationId, m);
+            _replyArmed = false;
+            springTo(_reply, 0, velocity: d.primaryVelocity ?? 0);
           } else {
-            widget.onRevealEnd();
+            widget.onRevealEnd(d.primaryVelocity ?? 0);
           }
         },
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            if (_replyDrag > 0)
+            if (_replyDrag > 0.5)
               Positioned(
                 left: 0,
                 top: 0,
@@ -405,13 +440,12 @@ class _MessageBubbleState extends State<_MessageBubble> {
                   opacity: (_replyDrag / _replyTrigger).clamp(0, 1),
                   child: Icon(CupertinoIcons.arrowshape_turn_up_left_fill,
                       size: 20,
-                      color: _replyDrag >= _replyTrigger
+                      color: _replyArmed
                           ? KColors.rcsBlue
                           : KColors.secondaryText.resolveFrom(context)),
                 ),
               ),
-            AnimatedContainer(
-              duration: Duration(milliseconds: _replyDrag == 0 ? 180 : 0),
+            Container(
               transform: Matrix4.translationValues(_replyDrag, 0, 0),
               child: Row(
                 mainAxisAlignment: me ? MainAxisAlignment.end : MainAxisAlignment.start,

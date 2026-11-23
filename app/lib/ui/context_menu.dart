@@ -1,5 +1,6 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 
+import 'motion.dart';
 import 'theme.dart';
 
 class MenuItem {
@@ -23,6 +24,7 @@ Future<void> showContextMenu(
   required List<MenuItem> items,
   Widget? header,
 }) async {
+  Haptics.lift(); // no-op on desktop
   final overlay = Overlay.of(context);
   late OverlayEntry entry;
   void close() => entry.remove();
