@@ -55,6 +55,12 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Message | double-click, or hover → 🙂 | tapback (❤️ 👍 👎 😂 😮 🤔) |
 | Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Delete for Me |
 | Composer | `+` | attach a file |
+| Chat (phone layout) | Android back swipe from either edge | the chat slides away with your finger over the list (let go early to stay) |
+| Chat list (phone layout) | pull down | reveal the search field |
+
+Swipes follow iOS: rows and bubbles settle with a spring, resist past their limits, and give a
+haptic tick (on phones) when a full swipe or a reply arms and again if you back off. Lists bounce
+at both ends.
 
 Keyboard: `Enter` send · `Shift+Enter` newline · `Esc` cancel reply · `Alt+↑/↓` previous/next chat ·
 `Ctrl+Shift+P` pin/unpin · `Ctrl+Shift+U` toggle unread · `Ctrl+F` search · `Esc` (in search) clear ·
@@ -155,8 +161,11 @@ the chat) · trackpad two-finger swipes on chat rows · tray icon + close-to-tra
 
 Same Flutter app and Go core: Gradle cross-compiles `core/ffi` into `libkcore.so` (arm64-v8a and
 x86_64, 16 KB page aligned) with the NDK, and Dart loads it through the same dart:ffi bridge as
-desktop. Below 700 px wide the app shows one pane at a time (list → chat or compose; back button
-and the system back gesture), and long-press opens the menus right-click opens on desktop.
+desktop. Below 700 px wide the app shows one pane at a time (list → chat or compose, Archived,
+Spam), sliding between them as iOS does, and long-press opens the menus right-click opens on
+desktop. Android's predictive back gesture (`android:enableOnBackInvokedCallback`) drives the
+slide: swiping in from the edge drags the chat off the list, which keeps its scroll position
+underneath. Dragging the chat list or a thread hides the keyboard.
 
 **Toolchain** (all under `~/.local`, no root): Android SDK at `~/.local/android` (cmdline-tools,
 `platform-tools`, `platforms/android-36` and `android-37.0` — flutter_local_notifications needs

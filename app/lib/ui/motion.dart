@@ -11,11 +11,16 @@ import 'package:flutter/widgets.dart';
 /// Close to iOS's default "smooth" spring: quick, with a hint of settle.
 final SpringDescription kSpring = SpringDescription.withDampingRatio(mass: 1, stiffness: 520, ratio: 0.86);
 
+/// Settle within half a pixel instead of chasing 1e-3 (for pixel values).
+const kPixelTolerance = Tolerance(distance: 0.5, velocity: 5);
+
+/// For 0…1 fractions.
+const kUnitTolerance = Tolerance(distance: 0.001, velocity: 0.01);
+
 /// Springs [c] to [target], carrying the fling [velocity] (units per second).
-TickerFuture springTo(AnimationController c, double target, {double velocity = 0}) {
-  // Tolerances in pixels: settle within half a pixel instead of chasing 1e-3.
-  return c.animateWith(SpringSimulation(kSpring, c.value, target, velocity,
-      tolerance: const Tolerance(distance: 0.5, velocity: 5)));
+TickerFuture springTo(AnimationController c, double target,
+    {double velocity = 0, Tolerance tolerance = kPixelTolerance}) {
+  return c.animateWith(SpringSimulation(kSpring, c.value, target, velocity, tolerance: tolerance));
 }
 
 /// iOS rubber-band: how far content moves when dragged [overshoot] past its

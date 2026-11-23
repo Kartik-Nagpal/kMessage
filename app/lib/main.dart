@@ -19,6 +19,7 @@ import 'ui/compose_view.dart';
 import 'ui/conn_banner.dart';
 import 'ui/conversation_view.dart';
 import 'ui/motion.dart';
+import 'ui/pane_stack.dart';
 import 'ui/pairing_screen.dart';
 import 'ui/theme.dart';
 
@@ -157,26 +158,42 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
 /// Below this width (phones, narrow windows) one pane shows at a time.
 const phoneLayoutWidth = 700.0;
 
-/// Phone layout: chat list → conversation (or compose), one at a time. The
-/// system back gesture steps back (compose → chat → folder → inbox).
+/// Phone layout: chat list → conversation (or compose), one at a time, with
+/// iOS-style slides between them. The system back gesture steps back
+/// (compose → chat → folder → inbox); on Android its predictive form drags
+/// the page with your finger.
 class PhoneView extends StatelessWidget {
   const PhoneView({super.key});
+
+  static const _folders = {
+    'list:inbox': SidebarFolder.inbox,
+    'list:archive': SidebarFolder.archive,
+    'list:spam': SidebarFolder.spam,
+  };
 
   @override
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
-    final selected = s.selectedId;
-    final Widget page = s.composing
-        ? const ComposeView(key: ValueKey('compose'))
-        : selected == null
-            ? ChatList(key: const ValueKey('list'), onOpen: s.select, compact: true)
-            : ConversationView(key: ValueKey(selected), convId: selected, onBack: s.goBack);
     return PopScope(
       canPop: s.atRoot,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) s.goBack();
       },
-      child: Container(color: KColors.background.resolveFrom(context), child: page),
+      child: PaneStack(
+        ids: s.paneIds,
+        onBack: s.goBack,
+        builder: (context, id) {
+          final Widget page;
+          if (id == 'compose') {
+            page = const ComposeView();
+          } else if (id.startsWith('chat:')) {
+            page = ConversationView(convId: id.substring(5), onBack: s.goBack);
+          } else {
+            page = ChatList(onOpen: s.select, folder: _folders[id], compact: true);
+          }
+          return ColoredBox(color: KColors.background.resolveFrom(context), child: page);
+        },
+      ),
     );
   }
 }

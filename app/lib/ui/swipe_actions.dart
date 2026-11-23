@@ -90,7 +90,7 @@ class _SwipeActionsState extends State<SwipeActions> with TickerProviderStateMix
     if (armed == _armed) return;
     _armed = armed;
     if (haptic) armed ? Haptics.arm() : Haptics.tick();
-    springTo(_fill, armed ? 1 : 0);
+    springTo(_fill, armed ? 1 : 0, tolerance: kUnitTolerance);
   }
 
   void _onStart(DragStartDetails d) {

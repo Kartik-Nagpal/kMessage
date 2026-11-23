@@ -58,20 +58,20 @@ void main() {
     final s = await pumpPhone(t);
     expect(find.byType(ConversationView), findsNothing);
     await t.tap(find.text('Alex Example'));
-    await t.pump();
-    await t.pump();
+    await t.pumpAndSettle(); // the chat slides in
     expect(find.byType(ConversationView), findsOneWidget);
     expect(s.atRoot, isFalse);
 
     await t.tap(find.byKey(const ValueKey('conv-back')));
-    await t.pump();
+    await t.pumpAndSettle(); // the chat slides out
     expect(find.byType(ConversationView), findsNothing);
     expect(find.text('Alex Example'), findsOneWidget);
 
     await s.select('c1');
     await t.pump();
-    await t.binding.handlePopRoute(); // Android back gesture
-    await t.pump();
+    await t.pumpAndSettle();
+    await t.binding.handlePopRoute(); // Android back (3-button / non-predictive)
+    await t.pumpAndSettle();
     expect(find.byType(ConversationView), findsNothing);
     expect(s.atRoot, isTrue);
     expect(t.takeException(), isNull);
@@ -82,8 +82,9 @@ void main() {
     s.setComposing(true);
     await t.pump();
     expect(find.byType(ComposeView), findsOneWidget);
+    await t.pumpAndSettle();
     await t.binding.handlePopRoute();
-    await t.pump();
+    await t.pumpAndSettle();
     expect(find.byType(ComposeView), findsNothing);
 
     s.setFolder(SidebarFolder.spam);

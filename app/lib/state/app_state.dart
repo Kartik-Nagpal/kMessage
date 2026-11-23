@@ -469,6 +469,16 @@ class AppState extends ChangeNotifier {
   /// Phone navigation: true when the back gesture should leave the app.
   bool get atRoot => !composing && selectedId == null && folder == SidebarFolder.inbox;
 
+  /// Phone navigation as a stack of panes, root first. [goBack] pops them
+  /// in this order.
+  List<String> get paneIds => [
+        'list:inbox',
+        if (folder != SidebarFolder.inbox) 'list:archive',
+        if (folder == SidebarFolder.spam) 'list:spam',
+        if (selectedId != null) 'chat:$selectedId',
+        if (composing) 'compose',
+      ];
+
   /// One step back on the phone layout: compose → chat → folder → inbox.
   void goBack() {
     if (composing) {
