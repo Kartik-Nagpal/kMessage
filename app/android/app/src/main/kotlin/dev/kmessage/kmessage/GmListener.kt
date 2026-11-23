@@ -6,6 +6,7 @@ import android.content.Context
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.util.Log
 import java.io.File
 
 /**
@@ -29,13 +30,19 @@ class GmListener : NotificationListenerService() {
         if (!File(filesDir, "kmessage/session.json").exists()) return // not paired
         val n = sbn.notification
         val summary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0
+        // Diagnostics only: category and flags, never content.
+        Log.d(TAG, "google messages notification: category=${n.category} summary=$summary")
         if (n.category != Notification.CATEGORY_MESSAGE && !summary) return
         if (Prefs.hideGoogle(this)) synchronized(pending) { pending.add(sbn.key) }
-        if (!summary) SyncService.start(this)
+        if (!summary) {
+            Log.d(TAG, "waking kMessage")
+            SyncService.start(this)
+        }
     }
 
     companion object {
         const val GM = "com.google.android.apps.messaging"
+        private const val TAG = "kmessage-listener"
         @Volatile private var instance: GmListener? = null
         private val pending = mutableSetOf<String>()
 
