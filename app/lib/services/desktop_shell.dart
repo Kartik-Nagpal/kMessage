@@ -39,6 +39,7 @@ class DesktopShell {
       debugPrint('desktop shell unavailable: $e');
     }
     shell.applyStartOnLogin();
+    if (Platform.isLinux) installLinuxDesktopEntry();
     state.addListener(shell._onState);
     shell._onState();
     if (startHidden && shell.trayShown && state.settings.keepInTray) shell.hide();
@@ -149,6 +150,37 @@ class DesktopShell {
     _tray?.dispose();
     _menu?.dispose();
     exit(0);
+  }
+
+  /// Writes ~/.local/share/applications/dev.kmessage.kmessage.desktop so the
+  /// dock can match the window (WM_CLASS dev.kmessage.kmessage) to an app:
+  /// without it GNOME's dock shows nothing, and there is no launcher to pin or
+  /// find in the app grid. Release builds only, so a `flutter run` session
+  /// doesn't point the launcher at a debug bundle.
+  static void installLinuxDesktopEntry() {
+    if (!kReleaseMode) return;
+    try {
+      final home = Platform.environment['HOME'];
+      if (home == null) return;
+      final dataHome = Platform.environment['XDG_DATA_HOME'] ?? '$home/.local/share';
+      final exe = Platform.resolvedExecutable;
+      final icon = '${File(exe).parent.path}/data/flutter_assets/assets/tray.png';
+      final entry = '[Desktop Entry]\n'
+          'Type=Application\n'
+          'Name=kMessage\n'
+          'Comment=Google Messages on the desktop\n'
+          'Exec="$exe"\n'
+          'Icon=$icon\n'
+          'StartupWMClass=dev.kmessage.kmessage\n'
+          'Categories=Network;Chat;InstantMessaging;\n'
+          'Terminal=false\n';
+      final f = File('$dataHome/applications/dev.kmessage.kmessage.desktop');
+      if (f.existsSync() && f.readAsStringSync() == entry) return;
+      f.parent.createSync(recursive: true);
+      f.writeAsStringSync(entry);
+    } catch (e) {
+      debugPrint('desktop entry unavailable: $e');
+    }
   }
 
   /// Adds or removes the login autostart entry to match the setting.
