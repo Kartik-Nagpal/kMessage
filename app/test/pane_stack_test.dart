@@ -139,6 +139,27 @@ void main() {
     s.dispose();
   });
 
+  testWidgets('each folder pane keeps its own rows while Spam slides off Archived', (t) async {
+    db.upsertConversations([
+      Conversation({'id': 'a1', 'name': 'Old Archived', 'archived': true, 'lastMessageAt': DateTime.now().toUtc().toIso8601String()}),
+      Conversation({'id': 'b1', 'name': 'Blocked Spammer', 'blocked': true, 'lastMessageAt': DateTime.now().toUtc().toIso8601String()}),
+    ]);
+    final s = await pumpPhone(t);
+    s.setFolder(SidebarFolder.spam);
+    await t.pumpAndSettle();
+    await backGesture(t, 'startBackGesture', 0);
+    await backGesture(t, 'updateBackGestureProgress', 0.5);
+    // Spam (sliding) shows the blocked chat; Archived beneath shows its own.
+    expect(find.text('Blocked Spammer'), findsOneWidget);
+    expect(find.text('Old Archived'), findsOneWidget);
+    await backGesture(t, 'commitBackGesture');
+    await t.pumpAndSettle();
+    expect(s.folder, SidebarFolder.archive);
+    expect(find.text('Old Archived'), findsOneWidget);
+    expect(find.text('Blocked Spammer'), findsNothing);
+    s.dispose();
+  });
+
   testWidgets('Archived slides in over the inbox and back out', (t) async {
     final s = await pumpPhone(t);
     s.setShowArchived(true);

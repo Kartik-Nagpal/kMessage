@@ -460,11 +460,16 @@ class AppState extends ChangeNotifier {
   set showArchived(bool v) => folder = v ? SidebarFolder.archive : SidebarFolder.inbox;
 
   /// Conversations for the current non-inbox folder view.
-  List<Conversation> get folderConversations =>
-      folder == SidebarFolder.spam ? blockedConversations : archivedConversations;
+  List<Conversation> get folderConversations => folderConversationsOf(folder);
+
+  /// Conversations for a non-inbox folder (the phone layout renders Archived
+  /// under Spam, so each pane asks for its own).
+  List<Conversation> folderConversationsOf(SidebarFolder f) =>
+      f == SidebarFolder.spam ? blockedConversations : archivedConversations;
 
   final Set<SidebarFolder> _loading = {};
   bool get archiveLoading => _loading.contains(folder);
+  bool isLoading(SidebarFolder f) => _loading.contains(f);
 
   /// Phone navigation: true when the back gesture should leave the app.
   bool get atRoot => !composing && selectedId == null && folder == SidebarFolder.inbox;

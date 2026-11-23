@@ -99,7 +99,7 @@ class _ChatListState extends State<ChatList> {
     final folder = widget.folder ?? s.folder;
     final archive = folder != SidebarFolder.inbox;
     final query = archive ? '' : _search.text.trim();
-    final convs = archive ? s.folderConversations : s.conversations;
+    final convs = archive ? s.folderConversationsOf(folder) : s.conversations;
     final pins = archive ? const <Conversation>[] : s.pinnedConversations;
     final titleStyle = KText.title(context).copyWith(fontSize: 26, fontWeight: FontWeight.w700);
     final iconColor = KColors.secondaryText.resolveFrom(context);
@@ -125,7 +125,7 @@ class _ChatListState extends State<ChatList> {
               overflow: TextOverflow.ellipsis,
               style: titleStyle),
         ),
-        if (archive && s.archiveLoading) const CupertinoActivityIndicator(),
+        if (archive && s.isLoading(folder)) const CupertinoActivityIndicator(),
         if (!archive) ...[
           GestureDetector(
             key: const ValueKey('compose-button'),
@@ -157,6 +157,7 @@ class _ChatListState extends State<ChatList> {
             onNotification: _snapSearch,
             child: CustomScrollView(
               controller: _scroll,
+              physics: kListPhysics,
               keyboardDismissBehavior: widget.compact && Platform.isAndroid
                   ? ScrollViewKeyboardDismissBehavior.onDrag
                   : ScrollViewKeyboardDismissBehavior.manual,
@@ -207,8 +208,8 @@ class _ChatListState extends State<ChatList> {
                       child: Text(
                         switch (folder) {
                           SidebarFolder.inbox => 'No conversations yet',
-                          SidebarFolder.archive => s.archiveLoading ? 'Loading archived chats…' : 'No archived chats',
-                          SidebarFolder.spam => s.archiveLoading ? 'Loading…' : 'No spam or blocked chats',
+                          SidebarFolder.archive => s.isLoading(folder) ? 'Loading archived chats…' : 'No archived chats',
+                          SidebarFolder.spam => s.isLoading(folder) ? 'Loading…' : 'No spam or blocked chats',
                         },
                         style: KText.secondary(context),
                       ),

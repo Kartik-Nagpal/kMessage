@@ -18,7 +18,6 @@ import 'ui/chat_list.dart';
 import 'ui/compose_view.dart';
 import 'ui/conn_banner.dart';
 import 'ui/conversation_view.dart';
-import 'ui/motion.dart';
 import 'ui/pane_stack.dart';
 import 'ui/pairing_screen.dart';
 import 'ui/theme.dart';
@@ -71,7 +70,6 @@ class KMessageApp extends StatelessWidget {
     return CupertinoApp(
       title: 'kMessage',
       debugShowCheckedModeBanner: false,
-      scrollBehavior: const KScrollBehavior(),
       theme: CupertinoThemeData(
         primaryColor: KColors.rcsBlue,
         brightness: switch (st.theme) {
@@ -128,6 +126,11 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
     s.focused = state == AppLifecycleState.resumed;
     if (s.focused) {
       _askPermissionOnce();
+      if (Platform.isAndroid) {
+        // The engine outlives the activity: a reopened activity must hear
+        // again that Flutter handles back (or the swipe exits from a chat).
+        SystemNavigator.setFrameworkHandlesBack(!s.atRoot || Navigator.of(context).canPop());
+      }
       s.onFocus();
       s.conditions.refresh();
     }
