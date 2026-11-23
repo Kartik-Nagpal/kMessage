@@ -10,6 +10,7 @@ import '../data/db.dart';
 import '../data/models.dart';
 import '../services/avatars.dart';
 import '../services/backfill.dart';
+import '../services/device_conditions.dart';
 import '../services/notifications.dart';
 import 'settings.dart';
 
@@ -112,7 +113,17 @@ class AppState extends ChangeNotifier {
   late final BackfillWorker backfill;
 
   void _maybeStartBackfill() {
-    if (settings.backfill && hasSession && conn == ConnState.connected) unawaited(backfill.start());
+    if (settings.backfill && hasSession && conn == ConnState.connected && conditions.backfillAllowed) {
+      unawaited(backfill.start());
+    }
+  }
+
+  /// Android: history downloads only on Wi-Fi while charging.
+  late final DeviceConditions conditions = DeviceConditions()..addListener(_onConditions);
+
+  void _onConditions() {
+    conditions.backfillAllowed ? _maybeStartBackfill() : backfill.stop();
+    notifyListeners();
   }
 
   /// Conversations listed by the backfill (all inbox + archive pages).

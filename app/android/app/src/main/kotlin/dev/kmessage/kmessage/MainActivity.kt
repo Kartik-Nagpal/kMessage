@@ -1,6 +1,10 @@
 package dev.kmessage.kmessage
 
 import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -19,6 +23,19 @@ class MainActivity : FlutterActivity() {
             pendingSignIn = result
             @Suppress("DEPRECATION")
             startActivityForResult(Intent(this, SignInActivity::class.java), SIGN_IN)
+        }
+        // Wi-Fi (unmetered) + charging, for when history may download.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "kmessage/device").setMethodCallHandler { call, result ->
+            if (call.method != "state") {
+                result.notImplemented()
+                return@setMethodCallHandler
+            }
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            val unmetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+            val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val charging = (battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+            result.success(mapOf("unmetered" to unmetered, "charging" to charging))
         }
     }
 

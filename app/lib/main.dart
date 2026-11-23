@@ -47,6 +47,7 @@ Future<void> main(List<String> args) async {
   runApp(AppScope(state: state, child: const KMessageApp()));
   DesktopShell.init(state, startHidden: args.contains(hiddenArg));
   if (!Platform.isAndroid) SingleInstance.listenForShow(dataDir, () => DesktopShell.instance?.show());
+  state.conditions.start();
   state.connect();
 }
 
@@ -104,7 +105,10 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
     // Desktop reports `resumed`/`inactive` as the window gains/loses focus.
     final s = AppScope.read(context);
     s.focused = state == AppLifecycleState.resumed;
-    if (s.focused) s.onFocus();
+    if (s.focused) {
+      s.onFocus();
+      s.conditions.refresh();
+    }
   }
 
   @override

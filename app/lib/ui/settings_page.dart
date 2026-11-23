@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:cupertino_ui/cupertino_ui.dart';
 
 import '../services/desktop_shell.dart';
@@ -186,17 +188,21 @@ class _SettingsPageState extends State<SettingsPage> {
                       trailing: sw(st.backfill, (v) => set(st.copyWith(backfill: v))),
                     ),
                     ListenableBuilder(
-                      listenable: s.backfill,
+                      listenable: Listenable.merge([s.backfill, s.conditions]),
                       builder: (context, _) {
                         final b = s.backfill;
                         final status = b.running
                             ? '${b.phase[0].toUpperCase()}${b.phase.substring(1)} · ${b.chatsDone}/${b.chatsTotal} chats'
                             : b.lastCompleted != null
                                 ? 'Up to date'
-                                : (st.backfill ? 'Waiting for connection' : 'Off');
+                                : !st.backfill
+                                    ? 'Off'
+                                    : s.conditions.reason.isNotEmpty
+                                        ? s.conditions.reason
+                                        : 'Waiting for connection';
                         return CupertinoListTile(
                           key: const ValueKey('backfill-status'),
-                          title: Text('${_count(b.messagesStored > 0 ? b.messagesStored : s.db.messageCount())} messages on this computer'),
+                          title: Text('${_count(b.messagesStored > 0 ? b.messagesStored : s.db.messageCount())} messages on this ${Platform.isAndroid ? 'phone' : 'computer'}'),
                           subtitle: Text(status),
                           trailing: b.running ? const CupertinoActivityIndicator() : null,
                         );
