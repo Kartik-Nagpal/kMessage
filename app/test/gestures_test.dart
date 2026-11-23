@@ -134,6 +134,20 @@ void main() {
       s.dispose();
     });
 
+    testWidgets('phone: tucked away again when the app comes back', (t) async {
+      final s = await pumpPhone(t);
+      await t.pumpAndSettle();
+      await t.drag(find.text('Person 3'), const Offset(0, 300));
+      await t.pumpAndSettle();
+      expect(searchTop(t), greaterThanOrEqualTo(titleBottom(t)));
+      for (final st in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        t.binding.handleAppLifecycleStateChanged(st);
+      }
+      await t.pumpAndSettle();
+      expect(searchTop(t), lessThan(titleBottom(t)));
+      s.dispose();
+    });
+
     testWidgets('desktop: always visible', (t) async {
       final s = AppState(FakeCore(), db, hasSession: true, dataDir: dir.path);
       t.view.physicalSize = const Size(1200, 800);

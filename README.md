@@ -55,7 +55,7 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Message | double-click, or hover → 🙂 | tapback (❤️ 👍 👎 😂 😮 🤔) |
 | Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Delete for Me |
 | Composer | `+` | attach a file |
-| Chat (phone layout) | Android back swipe from either edge | the chat slides away with your finger over the list (let go early to stay) |
+| Chat, compose, Archived (phone layout) | swipe in from the left edge (or Android's back gesture) | the page slides away with your finger over the one beneath (let go early to stay) |
 | Chat list (phone layout) | pull down | reveal the search field |
 
 Swipes follow iOS: rows and bubbles settle with a spring, resist past their limits, and give a
@@ -163,9 +163,10 @@ Same Flutter app and Go core: Gradle cross-compiles `core/ffi` into `libkcore.so
 x86_64, 16 KB page aligned) with the NDK, and Dart loads it through the same dart:ffi bridge as
 desktop. Below 700 px wide the app shows one pane at a time (list → chat or compose, Archived,
 Spam), sliding between them as iOS does, and long-press opens the menus right-click opens on
-desktop. Android's predictive back gesture (`android:enableOnBackInvokedCallback`) drives the
-slide: swiping in from the edge drags the chat off the list, which keeps its scroll position
-underneath. Dragging the chat list or a thread hides the keyboard.
+desktop. Swiping in from the left edge drags the chat off the list, which keeps its scroll
+position underneath. kMessage handles that swipe itself, since with button navigation (or
+Samsung's bottom-only gestures) Android doesn't use the edge; with full gesture navigation the
+system's predictive back gesture (`android:enableOnBackInvokedCallback`) drives the same slide. Dragging the chat list or a thread hides the keyboard.
 
 **Toolchain** (all under `~/.local`, no root): Android SDK at `~/.local/android` (cmdline-tools,
 `platform-tools`, `platforms/android-36` and `android-37.0` — flutter_local_notifications needs

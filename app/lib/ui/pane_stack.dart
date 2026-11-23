@@ -13,8 +13,9 @@ import 'motion.dart';
 /// * A pane added on top slides in from the right over the one beneath,
 ///   which drifts left by a third (parallax) and dims.
 /// * A pane removed from the top slides back out.
-/// * Android's predictive back gesture drags the top pane with the finger;
-///   letting go far enough finishes the slide and calls [onBack].
+/// * Swiping in from the left edge (or Android's predictive back gesture)
+///   drags the top pane with the finger; letting go far enough finishes the
+///   slide and calls [onBack].
 ///
 /// Other changes (e.g. switching straight to a different chat) swap with no
 /// animation.
@@ -107,17 +108,41 @@ class PaneStackState extends State<PaneStack> with SingleTickerProviderStateMixi
     }
   }
 
-  // ---- Android predictive back ----
+  // ---- Interactive back: Android predictive back, or our own edge swipe ----
 
-  @override
-  bool handleStartBackGesture(PredictiveBackEvent backEvent) {
-    // Leave it to the Navigator when something is pushed over us (Settings).
-    if (widget.ids.length < 2 || _committing || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+  bool get _canGoBack =>
+      // Leave it to the Navigator when something is pushed over us (Settings).
+      widget.ids.length >= 2 && !_committing && (ModalRoute.of(context)?.isCurrent ?? true);
+
+  void _beginDrag() {
     ++_anim;
     _t.stop();
     _shown = List.of(widget.ids);
-    _t.value = 1 - backEvent.progress;
     setState(() => _gesture = true);
+  }
+
+  /// Finishes the slide, then tells the parent to drop the top pane.
+  void _commit({double velocity = 2}) {
+    _committing = true;
+    final run = ++_anim;
+    springTo(_t, 0, velocity: -velocity.abs(), tolerance: kUnitTolerance).whenCompleteOrCancel(() {
+      if (!mounted || run != _anim) return;
+      _t.value = 0;
+      widget.onBack(); // the parent rebuilds us with the shorter stack
+    });
+  }
+
+  void _cancel({double velocity = 0}) {
+    ++_anim;
+    _gesture = false;
+    springTo(_t, 1, velocity: velocity, tolerance: kUnitTolerance);
+  }
+
+  @override
+  bool handleStartBackGesture(PredictiveBackEvent backEvent) {
+    if (!_canGoBack || _gesture) return false;
+    _beginDrag();
+    _t.value = 1 - backEvent.progress;
     return true;
   }
 
@@ -128,28 +153,54 @@ class PaneStackState extends State<PaneStack> with SingleTickerProviderStateMixi
 
   @override
   void handleCommitBackGesture() {
-    if (!_gesture) return;
-    _committing = true;
-    final run = ++_anim;
-    springTo(_t, 0, velocity: -2, tolerance: kUnitTolerance).whenCompleteOrCancel(() {
-      if (!mounted || run != _anim) return;
-      _t.value = 0;
-      widget.onBack(); // the parent rebuilds us with the shorter stack
-    });
+    if (_gesture && !_committing) _commit();
   }
 
   @override
   void handleCancelBackGesture() {
-    if (!_gesture) return;
-    ++_anim;
-    _gesture = false;
-    springTo(_t, 1, tolerance: kUnitTolerance);
+    if (_gesture && !_committing) _cancel();
   }
+
+  // Edge swipe (iOS): with button navigation, or Samsung's bottom-only
+  // gestures, Android doesn't use the screen edge, so we do. With full
+  // gesture navigation the system takes edge touches before we see them.
+  double _width = 1;
+  bool _edgeDrag = false;
+
+  void _edgeStart(DragStartDetails d) {
+    _edgeDrag = _canGoBack && !_gesture;
+    if (_edgeDrag) _beginDrag();
+  }
+
+  void _edgeUpdate(DragUpdateDetails d) {
+    if (_edgeDrag) _t.value = (_t.value - d.delta.dx / _width).clamp(0.0, 1.0);
+  }
+
+  void _edgeEnd(DragEndDetails d) {
+    if (!_edgeDrag) return;
+    _edgeDrag = false;
+    final v = (d.primaryVelocity ?? 0) / _width; // widths per second, + = rightwards
+    // iOS: a flick finishes it; otherwise past halfway (unless flung back).
+    if (v > 1.0 || (_t.value < 0.5 && v > -1.0)) {
+      _commit(velocity: v.clamp(1.0, 8.0));
+    } else {
+      _cancel(velocity: -v);
+    }
+  }
+
+  void _edgeCancel() {
+    if (!_edgeDrag) return;
+    _edgeDrag = false;
+    _cancel();
+  }
+
+  static const edgeWidth = 20.0;
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, constraints) {
       final width = constraints.maxWidth;
+      _width = width <= 0 ? 1 : width;
       return AnimatedBuilder(
         animation: _t,
         builder: (context, _) {
@@ -168,6 +219,23 @@ class PaneStackState extends State<PaneStack> with SingleTickerProviderStateMixi
                             : _Role.hidden,
                     t: t,
                     width: width),
+              if (widget.ids.length >= 2)
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: edgeWidth,
+                  // Translucent: taps (e.g. the back chevron) still reach the
+                  // page; only a horizontal drag starting here is ours.
+                  child: GestureDetector(
+                    key: const ValueKey('pane-edge'),
+                    behavior: HitTestBehavior.translucent,
+                    onHorizontalDragStart: _edgeStart,
+                    onHorizontalDragUpdate: _edgeUpdate,
+                    onHorizontalDragEnd: _edgeEnd,
+                    onHorizontalDragCancel: _edgeCancel,
+                  ),
+                ),
             ],
           );
         },

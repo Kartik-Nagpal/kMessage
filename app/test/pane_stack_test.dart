@@ -117,6 +117,44 @@ void main() {
     s.dispose();
   });
 
+  testWidgets('edge swipe (button navigation): past halfway goes back, a short one springs back', (t) async {
+    final s = await pumpPhone(t);
+    s.select('c0');
+    await t.pumpAndSettle();
+
+    var g = await t.startGesture(const Offset(5, 400));
+    for (var i = 0; i < 10; i++) {
+      await g.moveBy(const Offset(10, 0));
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(chatX(t), greaterThan(50)); // follows the finger
+    await g.up();
+    await t.pumpAndSettle();
+    expect(chatX(t), closeTo(0, 0.6));
+    expect(s.selectedId, 'c0');
+
+    g = await t.startGesture(const Offset(5, 400));
+    for (var i = 0; i < 25; i++) {
+      await g.moveBy(const Offset(10, 0));
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    await g.up();
+    await t.pumpAndSettle();
+    expect(s.selectedId, isNull);
+    expect(find.byType(ConversationView), findsNothing);
+    s.dispose();
+  });
+
+  testWidgets('a quick flick from the edge goes back', (t) async {
+    final s = await pumpPhone(t);
+    s.select('c0');
+    await t.pumpAndSettle();
+    await t.flingFrom(const Offset(5, 400), const Offset(80, 0), 1500);
+    await t.pumpAndSettle();
+    expect(s.selectedId, isNull);
+    s.dispose();
+  });
+
   testWidgets('at the root the gesture is left to the system', (t) async {
     final s = await pumpPhone(t);
     await backGesture(t, 'startBackGesture', 0);

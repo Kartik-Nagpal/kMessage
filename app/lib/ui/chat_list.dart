@@ -47,12 +47,33 @@ class _ChatListState extends State<ChatList> {
     // iOS Messages: the list opens with the search field tucked away above it.
     if (widget.compact) {
       ChatList.searchFocus.addListener(_onSearchFocus);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _scroll.hasClients && !_searchInUse) {
-          _scroll.jumpTo(_searchHeight.clamp(0, _scroll.position.maxScrollExtent));
-        }
+      // Reopening the app (the engine outlives the window on Android) starts
+      // with search tucked away again, as a fresh launch would.
+      _lifecycle = AppLifecycleListener(onShow: () {
+        _tucked = false;
+        if (mounted) setState(() {});
       });
     }
+  }
+
+  AppLifecycleListener? _lifecycle;
+
+  // Set once the search field has been tucked away. The engine can start
+  // headless (Android notification listener) long before a window exists,
+  // and chats may load after the first frame, so this retries after every
+  // build until there's a laid-out list long enough to scroll it away.
+  bool _tucked = false;
+
+  void _tuckSearchSoon() {
+    if (!widget.compact || _tucked) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _tucked || !_scroll.hasClients || _searchInUse) return;
+      final h = _searchHeight;
+      final pos = _scroll.position;
+      if (h <= 0 || pos.viewportDimension <= 0 || pos.maxScrollExtent < h) return;
+      _tucked = true;
+      if (pos.pixels < h) _scroll.jumpTo(h);
+    });
   }
 
   // Focusing search (e.g. Ctrl+F) while it's tucked away brings it back.
@@ -83,6 +104,7 @@ class _ChatListState extends State<ChatList> {
   void dispose() {
     _search.dispose();
     ChatList.searchFocus.removeListener(_onSearchFocus);
+    _lifecycle?.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -96,6 +118,7 @@ class _ChatListState extends State<ChatList> {
   Widget build(BuildContext context) {
     final onOpen = widget.onOpen;
     final s = AppScope.of(context);
+    _tuckSearchSoon();
     final folder = widget.folder ?? s.folder;
     final archive = folder != SidebarFolder.inbox;
     final query = archive ? '' : _search.text.trim();
