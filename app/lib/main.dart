@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'core_bridge/kcore.dart';
 import 'data/db.dart';
+import 'services/android_bridge.dart';
 import 'services/desktop_shell.dart';
 import 'services/notifications.dart';
 import 'services/single_instance.dart';
@@ -48,7 +49,14 @@ Future<void> main(List<String> args) async {
   DesktopShell.init(state, startHidden: args.contains(hiddenArg));
   if (!Platform.isAndroid) SingleInstance.listenForShow(dataDir, () => DesktopShell.instance?.show());
   state.conditions.start();
+  if (Platform.isAndroid) {
+    // The engine may start with no window (a background wake-up).
+    state.focused = WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    AndroidBridge(state).init();
+  }
   state.connect();
+  // Started in the background by a Google Messages notification: catch up.
+  if (Platform.isAndroid && !state.focused) AndroidBridge.instance?.onWake(fresh: true);
 }
 
 class KMessageApp extends StatelessWidget {
@@ -92,6 +100,16 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) _askPermissionOnce();
+  }
+
+  static bool _askedPermission = false;
+
+  /// Android 13+ notification permission: asked once a window is showing.
+  void _askPermissionOnce() {
+    if (_askedPermission || !Platform.isAndroid) return;
+    _askedPermission = true;
+    Notifier.instance.requestPermission();
   }
 
   @override
@@ -106,6 +124,7 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
     final s = AppScope.read(context);
     s.focused = state == AppLifecycleState.resumed;
     if (s.focused) {
+      _askPermissionOnce();
       s.onFocus();
       s.conditions.refresh();
     }

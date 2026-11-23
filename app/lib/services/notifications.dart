@@ -47,14 +47,22 @@ class Notifier {
           }
         },
       );
-      if (Platform.isAndroid) {
-        await _plugin
-            .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
-            ?.requestNotificationsPermission(); // Android 13+
-      }
       _ready = true;
     } catch (e) {
       debugPrint('notifications unavailable: $e');
+    }
+  }
+
+  /// Android 13+: asks for the notification permission (needs a window, so
+  /// call it once the UI is up, not from a background wake-up).
+  Future<void> requestPermission() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _plugin
+          .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+          ?.requestNotificationsPermission();
+    } catch (e) {
+      debugPrint('notification permission: $e');
     }
   }
 

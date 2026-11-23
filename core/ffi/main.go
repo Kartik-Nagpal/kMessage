@@ -192,6 +192,9 @@ func dispatch(method string, raw json.RawMessage) (any, error) {
 		// The long-poll lives on bgCtx, not a per-call timeout.
 		return nil, core.Connect(bgCtx)
 
+	case "reconnect":
+		return nil, core.Reconnect(bgCtx)
+
 	case "disconnect":
 		core.Disconnect()
 		return nil, nil

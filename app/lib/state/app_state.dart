@@ -995,7 +995,12 @@ class AppState extends ChangeNotifier {
 
   // ------------------------------------------------------------------- events
 
+  /// When the core last delivered anything (Android wake-ups skip the
+  /// reconnect when the connection is evidently alive).
+  DateTime lastEventAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   void _onEvent(Map<String, dynamic> e) {
+    lastEventAt = DateTime.now();
     switch (e['kind']) {
       case 'state':
         final was = conn;
@@ -1021,7 +1026,7 @@ class AppState extends ChangeNotifier {
       case 'message':
         final m = Message(e['message'] as Map<String, dynamic>);
         _onMessage(m);
-        if (e['isOld'] != true) _maybeNotify(m);
+        _maybeNotify(m, old: e['isOld'] == true);
       case 'typing':
         final t = e['typing'] as Map<String, dynamic>;
         final id = t['conversationId'] as String;
@@ -1067,9 +1072,33 @@ class AppState extends ChangeNotifier {
 
   final Set<String> _notified = {};
 
-  void _maybeNotify(Message m) {
-    if (!settings.notifications || m.fromMe || m.isTombstone || m.isDeleted) return;
-    if (m.status != 'received' || !_notified.add(m.id)) return; // once per message
+  /// Shows a notification (replaceable in tests).
+  @visibleForTesting
+  Future<void> Function({required String convId, required String title, required String body, required bool sound})
+      notify = Notifier.instance.show;
+
+  /// Newest received-message time already handled (persisted). Messages the
+  /// server replays on reconnect come flagged "old"; any of those newer than
+  /// this mark arrived while we were offline (e.g. an Android app woken from
+  /// the background) and still deserve a notification.
+  late DateTime _notifyMark = DateTime.tryParse(db.getKv('notify_mark') ?? '') ?? _initMark();
+
+  DateTime _initMark() {
+    final now = DateTime.now().toUtc();
+    db.setKv('notify_mark', now.toIso8601String());
+    return now;
+  }
+
+  void _maybeNotify(Message m, {bool old = false}) {
+    if (m.fromMe || m.status != 'received') return;
+    final unseen = m.timestamp.isAfter(_notifyMark);
+    if (unseen) {
+      _notifyMark = m.timestamp.toUtc();
+      db.setKv('notify_mark', _notifyMark.toIso8601String());
+    }
+    if (old && !unseen) return;
+    if (!settings.notifications || m.isTombstone || m.isDeleted) return;
+    if (!_notified.add(m.id)) return; // once per message
     if (_muted.contains(m.conversationId)) return;
     if (focused && selectedId == m.conversationId && !settings.notifyWhenFocused) return;
     final c = _convs[m.conversationId];
@@ -1080,7 +1109,7 @@ class AppState extends ChangeNotifier {
     final body = !settings.notificationPreview
         ? 'New message'
         : (m.text.isNotEmpty ? m.text : (m.media.isNotEmpty ? 'Attachment' : 'New message'));
-    Notifier.instance.show(convId: m.conversationId, title: title, body: body, sound: settings.notificationSound);
+    notify(convId: m.conversationId, title: title, body: body, sound: settings.notificationSound);
   }
 
   void _error(Object e) {

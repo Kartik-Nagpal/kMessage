@@ -200,6 +200,15 @@ func (c *Core) Disconnect() {
 	c.setState(StateDisconnected, "")
 }
 
+// Reconnect drops the connection and opens a fresh one (with a new long
+// poll, which makes libgm request the updates it missed). Used when Android
+// wakes the app: a backgrounded app's sockets are often already dead while
+// libgm is still waiting out its retry backoff.
+func (c *Core) Reconnect(ctx context.Context) error {
+	c.Disconnect()
+	return c.Connect(ctx)
+}
+
 // Pair performs Google-account ("Gaia") pairing using browser cookies. The
 // emoji callback is invoked once; the user must tap the same emoji in Google
 // Messages on their phone. Blocks until pairing completes or fails.

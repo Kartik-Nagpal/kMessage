@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 
+import '../services/android_bridge.dart';
 import '../services/desktop_shell.dart';
 import '../state/settings.dart';
 import 'app_scope.dart';
@@ -155,7 +156,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ],
                 ),
-                CupertinoListSection.insetGrouped(
+                if (Platform.isAndroid) const AndroidSection() else CupertinoListSection.insetGrouped(
                   header: const Text('DESKTOP'),
                   footer: DesktopShell.instance == null || DesktopShell.instance!.trayShown
                       ? null
@@ -296,6 +297,95 @@ class SettingsButton extends StatelessWidget {
         padding: const EdgeInsets.all(4),
         child: Icon(CupertinoIcons.gear_alt, size: 22, color: KColors.secondaryText.resolveFrom(context)),
       ),
+    );
+  }
+}
+
+/// Android setup for notifications while kMessage is closed: notification
+/// access (to be woken by Google Messages), silencing Google Messages' own
+/// channel, and unrestricted battery use.
+class AndroidSection extends StatefulWidget {
+  const AndroidSection({super.key});
+
+  @override
+  State<AndroidSection> createState() => _AndroidSectionState();
+}
+
+class _AndroidSectionState extends State<AndroidSection> {
+  bool? _access;
+  bool _hide = true;
+  late final AppLifecycleListener _life = AppLifecycleListener(onResume: _load); // back from system settings
+
+  AndroidBridge? get _b => AndroidBridge.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _life;
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _life.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final b = _b;
+    if (b == null) return;
+    final access = await b.listenerEnabled();
+    final hide = await b.hideGoogle();
+    if (mounted) {
+      setState(() {
+        _access = access;
+        _hide = hide;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final b = _b;
+    return CupertinoListSection.insetGrouped(
+      header: const Text('BACKGROUND NOTIFICATIONS'),
+      footer: const Text('kMessage has no push of its own: when Google Messages gets a message, kMessage wakes up, '
+          'fetches it and shows its own notification. Set Google Messages\' notifications to Silent (not off), '
+          'so you only hear kMessage.'),
+      children: [
+        CupertinoListTile(
+          key: const ValueKey('android-access'),
+          title: const Text('Notification access'),
+          subtitle: Text(_access == null ? '…' : (_access! ? 'On' : 'Off: needed to wake kMessage')),
+          trailing: const CupertinoListTileChevron(),
+          onTap: b?.openListenerSettings,
+        ),
+        CupertinoListTile(
+          title: const Text("Hide Google Messages' notifications"),
+          subtitle: const Text('After kMessage has fetched the message'),
+          trailing: CupertinoSwitch(
+            value: _hide,
+            onChanged: b == null
+                ? null
+                : (v) {
+                    setState(() => _hide = v);
+                    b.setHideGoogle(v);
+                  },
+          ),
+        ),
+        CupertinoListTile(
+          title: const Text('Google Messages notification settings'),
+          subtitle: const Text('Set its message notifications to Silent'),
+          trailing: const CupertinoListTileChevron(),
+          onTap: b?.openGoogleMessagesNotifications,
+        ),
+        CupertinoListTile(
+          title: const Text('Battery'),
+          subtitle: const Text('Set to Unrestricted so wake-ups are not delayed'),
+          trailing: const CupertinoListTileChevron(),
+          onTap: b?.openBatterySettings,
+        ),
+      ],
     );
   }
 }
