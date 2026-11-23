@@ -19,7 +19,13 @@ import java.io.File
 class GmListener : NotificationListenerService() {
     override fun onListenerConnected() {
         instance = this
+        // Android keeps an enabled listener's process running, so start
+        // kMessage here (after a reboot or update) and keep its live
+        // connection; Google Messages' notifications then only cover gaps.
+        if (paired()) Engines.get(this)
     }
+
+    private fun paired() = File(filesDir, "kmessage/session.json").exists()
 
     override fun onListenerDisconnected() {
         if (instance === this) instance = null
@@ -27,7 +33,7 @@ class GmListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName != GM || sbn.isOngoing) return
-        if (!File(filesDir, "kmessage/session.json").exists()) return // not paired
+        if (!paired()) return
         val n = sbn.notification
         val summary = (n.flags and Notification.FLAG_GROUP_SUMMARY) != 0
         // Diagnostics only: category and flags, never content.
