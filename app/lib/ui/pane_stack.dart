@@ -28,6 +28,9 @@ class PaneStack extends StatefulWidget {
   /// Called once an interactive back gesture commits (after the slide).
   final VoidCallback onBack;
 
+  /// The pane stack around [context], if this page is in one (phone layout).
+  static PaneStackState? maybeOf(BuildContext context) => context.findAncestorStateOfType<PaneStackState>();
+
   static const pushDuration = Duration(milliseconds: 500);
   static const popDuration = Duration(milliseconds: 400);
 
@@ -35,7 +38,6 @@ class PaneStack extends StatefulWidget {
   State<PaneStack> createState() => PaneStackState();
 }
 
-@visibleForTesting
 class PaneStackState extends State<PaneStack> with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   /// How much of the top pane is showing: 1 = fully in place, 0 = slid off
   /// to the right (revealing the pane beneath).
@@ -194,7 +196,21 @@ class PaneStackState extends State<PaneStack> with SingleTickerProviderStateMixi
     _cancel();
   }
 
-  static const edgeWidth = 20.0;
+  static const edgeWidth = 36.0;
+
+  // The same drag, driven by a page (e.g. a rightward swipe anywhere in a
+  // chat's thread that isn't a reply).
+
+  /// Starts a back drag; false if there's nothing to go back to.
+  bool startBackDrag() {
+    _edgeStart(DragStartDetails());
+    return _edgeDrag;
+  }
+
+  void updateBackDrag(double dx) => _edgeUpdate(DragUpdateDetails(globalPosition: Offset.zero, delta: Offset(dx, 0)));
+
+  /// [velocity] in px/s, positive = rightwards.
+  void endBackDrag(double velocity) => _edgeEnd(DragEndDetails(primaryVelocity: velocity, velocity: Velocity(pixelsPerSecond: Offset(velocity, 0))));
 
   @override
   Widget build(BuildContext context) {

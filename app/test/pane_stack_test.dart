@@ -145,6 +145,22 @@ void main() {
     s.dispose();
   });
 
+  testWidgets('swiping right anywhere in the thread goes back too', (t) async {
+    final s = await pumpPhone(t);
+    s.select('c0');
+    await t.pumpAndSettle();
+    final g = await t.startGesture(const Offset(150, 500)); // mid-thread, not the edge
+    for (var i = 0; i < 25; i++) {
+      await g.moveBy(const Offset(10, 0));
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    expect(chatX(t), greaterThan(100));
+    await g.up();
+    await t.pumpAndSettle();
+    expect(s.selectedId, isNull);
+    s.dispose();
+  });
+
   testWidgets('a quick flick from the edge goes back', (t) async {
     final s = await pumpPhone(t);
     s.select('c0');

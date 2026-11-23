@@ -55,7 +55,7 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Message | double-click, or hover → 🙂 | tapback (❤️ 👍 👎 😂 😮 🤔) |
 | Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Delete for Me |
 | Composer | `+` | attach a file |
-| Chat, compose, Archived (phone layout) | swipe in from the left edge (or Android's back gesture) | the page slides away with your finger over the one beneath (let go early to stay) |
+| Chat, compose, Archived (phone layout) | swipe in from the left edge, or right anywhere in a thread except on an RCS bubble (that replies), or Android's back gesture | the page slides away with your finger over the one beneath (let go early to stay) |
 | Chat list (phone layout) | pull down | reveal the search field |
 
 Swipes follow iOS: rows and bubbles settle with a spring, resist past their limits, and give a

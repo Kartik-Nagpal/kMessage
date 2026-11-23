@@ -12,6 +12,7 @@ import 'app_scope.dart';
 import 'chat_list.dart' show conversationMenu;
 import 'context_menu.dart';
 import 'motion.dart';
+import 'pane_stack.dart';
 import 'theme.dart';
 
 /// iMessage's six tapbacks, mapped to Google's native reaction types so they
@@ -74,6 +75,34 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
     super.dispose();
   }
 
+  // A horizontal drag in the thread either reveals timestamps (leftwards) or,
+  // on the phone layout, goes back to the list (rightwards), as decided by
+  // its first movement. Replies claim rightward drags on RCS bubbles first.
+  bool? _dragBack;
+  PaneStackState? _pane;
+
+  void _threadDrag(double dx) {
+    if (_dragBack == null) {
+      _pane = dx > 0 && _reveal.value <= 0.5 ? PaneStack.maybeOf(context) : null;
+      _dragBack = _pane?.startBackDrag() ?? false;
+    }
+    if (_dragBack!) {
+      _pane!.updateBackDrag(dx);
+    } else {
+      _revealBy(dx);
+    }
+  }
+
+  void _threadDragEnd([double velocity = 0]) {
+    final back = _dragBack ?? false;
+    _dragBack = null;
+    if (back) {
+      _pane?.endBackDrag(velocity);
+    } else {
+      _revealEnd(velocity);
+    }
+  }
+
   void _revealBy(double dx) {
     if (_reveal.isAnimating) {
       // Caught mid spring-back: continue from where the bubbles are.
@@ -110,9 +139,9 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
         Expanded(
           // Swiping left anywhere in the thread reveals timestamps (iMessage).
           child: GestureDetector(
-            onHorizontalDragUpdate: (d) => _revealBy(d.delta.dx),
-            onHorizontalDragEnd: (d) => _revealEnd(d.primaryVelocity ?? 0),
-            onHorizontalDragCancel: _revealEnd,
+            onHorizontalDragUpdate: (d) => _threadDrag(d.delta.dx),
+            onHorizontalDragEnd: (d) => _threadDragEnd(d.primaryVelocity ?? 0),
+            onHorizontalDragCancel: _threadDragEnd,
             child: SuperListView.builder(
               controller: _scroll,
               listController: _list,
@@ -173,8 +202,8 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
                           senderName: conv.isGroup && !m.fromMe && !sameAsOlder
                               ? (m.senderName.isNotEmpty ? m.senderName : conv.participantName(m.senderId))
                               : null,
-                          onRevealDrag: _revealBy,
-                          onRevealEnd: _revealEnd,
+                          onRevealDrag: _threadDrag,
+                          onRevealEnd: _threadDragEnd,
                         ),
                       ),
                     if (i == statusIdx) _StatusLabel(m),
