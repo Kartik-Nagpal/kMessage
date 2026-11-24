@@ -163,7 +163,7 @@ Same Flutter app and Go core: Gradle cross-compiles `core/ffi` into `libkcore.so
 x86_64, 16 KB page aligned) with the NDK, and Dart loads it through the same dart:ffi bridge as
 desktop. Below 700 px wide the app shows one pane at a time (list → chat or compose, Archived,
 Spam), sliding between them as iOS does, and long-press opens the menus right-click opens on
-desktop. Swiping in from the left edge drags the chat off the list, which keeps its scroll
+desktop. Swiping in from the left edge (or right anywhere in a thread) drags the chat off the list, which keeps its scroll
 position underneath. kMessage handles that swipe itself, since with button navigation (or
 Samsung's bottom-only gestures) Android doesn't use the edge; with full gesture navigation the
 system's predictive back gesture (`android:enableOnBackInvokedCallback`) drives the same slide. Dragging the chat list or a thread hides the keyboard.
