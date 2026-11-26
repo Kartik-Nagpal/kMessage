@@ -34,7 +34,8 @@ and (re)starts it everywhere:
   grid on first launch.
 - **Windows:** the app runs from `app\build\windows\x64\runner\Release\`. If PowerShell blocks the
   script, run `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
-- **Toolchains:** Flutter is needed everywhere, the Android SDK for phones, and Go for the core. The
+  Go isn't needed, since the repo carries the Go core prebuilt (`core/bin/kcore.dll`; see [Windows](#windows)).
+- **Toolchains:** Flutter is needed everywhere, the Android SDK for phones, and Go for the core (on Linux and for phones). The
   scripts also look in `~/.local/flutter` and `~/.local/android`. Setup details are in
   [Desktop app](#desktop-app-phase-1), [Windows](#windows) and [Android](#android) below.
 
@@ -180,12 +181,13 @@ Flutter can't cross-compile a Windows app from Linux, so the app is built on the
 
 1. Install [Flutter](https://docs.flutter.dev/get-started/install/windows/desktop) with Visual
    Studio 2022 ("Desktop development with C++"), and Git.
-2. The Go core (`kcore.dll`) — either:
-   - **Cross-compile on Linux** (needs `sudo apt install gcc-mingw-w64-x86-64`):
-     `cd core && GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc go build -trimpath -buildmode=c-shared -o bin/kcore.dll ./ffi`
-     and copy `core/bin/kcore.dll` to the same path in the Windows checkout; the build picks it up; or
-   - **Build on Windows**: install Go and a MinGW-w64 gcc (e.g. MSYS2 `pacman -S mingw-w64-ucrt-x86_64-gcc`,
-     add its `bin` to PATH); the CMake build runs `go build` itself.
+2. The Go core (`kcore.dll`) is committed at `core/bin/kcore.dll`, cross-compiled on Linux, so the
+   Windows PC needs neither Go nor a C compiler. After changing anything in `core/`, rebuild it on
+   Linux (needs `sudo apt install gcc-mingw-w64-x86-64`) and commit it:
+   `core/build-windows-dll.sh`. `install.sh` warns when the DLL is behind `core/`, and `install.ps1`
+   warns when it builds with an old one.
+   Without the DLL, the CMake build compiles the core itself. That needs Go and a MinGW-w64 gcc on
+   PATH (e.g. MSYS2 `pacman -S mingw-w64-ucrt-x86_64-gcc`), and `install.ps1` stops early if either is missing.
 3. `cd app && flutter build windows --release` → `build\windows\x64\runner\Release\kmessage.exe`.
    Data lives in `%APPDATA%\kmessage` (separate from the Linux pairing: sign in again).
 4. WebView2 Runtime is needed for the sign-in window (built into Windows 11).

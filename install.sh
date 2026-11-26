@@ -69,6 +69,12 @@ if ((desktop)); then
   say "Building the Linux app"
   flutter build linux --release
   exe="$app/build/linux/x64/release/bundle/kmessage"
+  # The committed Windows core should track the Go code (Windows builds use it as-is).
+  dll_t=$(git -C "$root" log -1 --format=%ct -- core/bin/kcore.dll 2>/dev/null || true)
+  src_t=$(git -C "$root" log -1 --format=%ct -- core ':(exclude)core/bin' 2>/dev/null || true)
+  if [[ -n $(git -C "$root" status --porcelain -- core/bin/kcore.dll 2>/dev/null) ]] || ((${src_t:-0} > ${dll_t:-0})); then
+    warn "core/bin/kcore.dll is behind core/ or uncommitted: run core/build-windows-dll.sh and commit it"
+  fi
   if ((launch)); then
     if pkill -x kmessage; then
       say "Restarting kMessage"

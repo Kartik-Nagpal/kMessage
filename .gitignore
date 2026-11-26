@@ -1,5 +1,5 @@
 # build output
-/core/bin/
+/core/bin/*
 *.so
 *.dll
 # local secrets / session state — never commit
@@ -7,7 +7,9 @@ cookies*.json
 session*.json
 *.log
 *.out
-/core/bin/
+/core/bin/*
 # Flutter
 /app/build/
 /app/.dart_tool/
+# ...except the cross-compiled Windows core, so Windows builds don't need Go (core/build-windows-dll.sh)
+!/core/bin/kcore.dll

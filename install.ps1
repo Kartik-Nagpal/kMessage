@@ -50,6 +50,32 @@ if ($doPhones) {
   if (-not $serials) { Warn 'no authorized phones plugged in'; $doPhones = $false }
 }
 
+# --- desktop: the Go core (kcore.dll) ------------------------------------------
+# The repo carries a cross-compiled core/bin/kcore.dll (core/build-windows-dll.sh
+# on Linux), which the CMake build uses as-is. Without it, CMake compiles the
+# core itself, which needs Go and a MinGW-w64 gcc on PATH.
+if ($doDesktop) {
+  $dll = Join-Path $PSScriptRoot 'core\bin\kcore.dll'
+  if (Test-Path $dll) {
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+      $dllTime = git -C $PSScriptRoot log -1 --format=%ct -- core/bin/kcore.dll
+      $srcTime = git -C $PSScriptRoot log -1 --format=%ct -- core ':(exclude)core/bin'
+      $srcDirty = git -C $PSScriptRoot status --porcelain -- core ':(exclude)core/bin'
+      if (($dllTime -and $srcTime -and [long]$srcTime -gt [long]$dllTime) -or $srcDirty) {
+        Warn 'core/bin/kcore.dll is older than the Go code in core/: run core/build-windows-dll.sh on Linux and commit the DLL (building with the old one)'
+      }
+    }
+  } else {
+    $missing = @('go', 'gcc') | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) }
+    if ($missing) {
+      throw ("core\bin\kcore.dll is missing and $($missing -join ' and ') isn't on PATH to build it. " +
+        'Pull the repo (it carries the DLL), copy it from a Linux build (core/build-windows-dll.sh), ' +
+        'or install Go and MinGW-w64 gcc (MSYS2: pacman -S mingw-w64-ucrt-x86_64-gcc).')
+    }
+    Say 'No prebuilt kcore.dll: the build compiles the Go core'
+  }
+}
+
 Push-Location $app
 try {
   # --- desktop ---------------------------------------------------------------
