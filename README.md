@@ -10,6 +10,34 @@ core/ffi/        C ABI (libkcore.so / kcore.dll) loaded by the Flutter app via d
 app/             Flutter app (Linux, Windows, Android)
 ```
 
+## Install
+
+One command builds kMessage, installs it on this computer and on every plugged-in Android phone,
+and (re)starts it everywhere:
+
+```sh
+./install.sh                # Linux
+.\install.ps1               # Windows (PowerShell)
+```
+
+| Linux | Windows | |
+|---|---|---|
+| `--desktop` | `-Desktop` | this computer only |
+| `--phones` | `-Phones` | phones only |
+| `--release` | `-Release` | release APK instead of debug (still debug-signed) |
+| `--no-launch` | `-NoLaunch` | install without (re)starting the app |
+
+- **Phones:** turn on USB debugging (Settings → Developer options), plug in, unlock, and tap
+  **Allow** on the "Allow USB debugging?" prompt. Phones that haven't been allowed are listed and
+  skipped.
+- **Linux:** the app runs from `app/build/linux/x64/release/bundle/` and adds itself to the app
+  grid on first launch.
+- **Windows:** the app runs from `app\build\windows\x64\runner\Release\`. If PowerShell blocks the
+  script, run `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
+- **Toolchains:** Flutter is needed everywhere, the Android SDK for phones, and Go for the core. The
+  scripts also look in `~/.local/flutter` and `~/.local/android`. Setup details are in
+  [Desktop app](#desktop-app-phase-1), [Windows](#windows) and [Android](#android) below.
+
 ## Build
 
 Requires Go ≥ 1.26 (installed at `~/.local/go`; add `export PATH=$HOME/.local/go/bin:$PATH`).

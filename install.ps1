@@ -1,0 +1,87 @@
+<#
+Builds kMessage and installs it on this Windows PC and on every plugged-in
+Android phone (USB debugging on), then (re)starts it everywhere.
+
+  .\install.ps1               desktop + all phones
+  .\install.ps1 -Desktop      desktop only
+  .\install.ps1 -Phones       phones only
+  .\install.ps1 -Release      release APK instead of debug (still debug-signed)
+  .\install.ps1 -NoLaunch     install without (re)starting the app
+
+If scripts are blocked: powershell -ExecutionPolicy Bypass -File .\install.ps1
+Needs Flutter on PATH; adb from PATH or the Android SDK (ANDROID_HOME, or
+%LOCALAPPDATA%\Android\Sdk). See README "Windows" for the Go core (kcore.dll).
+#>
+param([switch]$Desktop, [switch]$Phones, [switch]$Release, [switch]$NoLaunch)
+$ErrorActionPreference = 'Stop'
+
+$doDesktop = -not $Phones -or $Desktop
+$doPhones = -not $Desktop -or $Phones
+$apkMode = if ($Release) { 'release' } else { 'debug' }
+$app = Join-Path $PSScriptRoot 'app'
+
+function Say($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
+function Warn($m) { Write-Host $m -ForegroundColor Yellow }
+function Run { & $args[0] $args[1..($args.Count - 1)]; if ($LASTEXITCODE) { throw "$($args -join ' ') failed ($LASTEXITCODE)" } }
+
+if (-not (Get-Command flutter -ErrorAction SilentlyContinue)) { throw 'flutter not found on PATH' }
+
+# --- phones: who's plugged in ---------------------------------------------------
+$adb = $null
+$serials = @()
+if ($doPhones) {
+  $candidates = @((Get-Command adb -ErrorAction SilentlyContinue).Source)
+  foreach ($sdk in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, "$env:LOCALAPPDATA\Android\Sdk")) {
+    if ($sdk) { $candidates += Join-Path $sdk 'platform-tools\adb.exe' }
+  }
+  $adb = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+  if (-not $adb) { Warn 'adb not found: skipping phones'; $doPhones = $false }
+}
+if ($doPhones) {
+  & $adb start-server *> $null
+  foreach ($line in (& $adb devices | Select-Object -Skip 1)) {
+    $serial, $state = -split $line
+    switch ($state) {
+      'device' { $serials += $serial }
+      'unauthorized' { Warn "phone ${serial}: unlock it and tap Allow on the USB debugging prompt, then re-run" }
+      'offline' { Warn "phone $serial is offline: replug it" }
+    }
+  }
+  if (-not $serials) { Warn 'no authorized phones plugged in'; $doPhones = $false }
+}
+
+Push-Location $app
+try {
+  # --- desktop ---------------------------------------------------------------
+  if ($doDesktop) {
+    Say 'Building the Windows app'
+    # The build replaces kmessage.exe and its DLLs, so stop a running copy first.
+    $running = Get-Process kmessage -ErrorAction SilentlyContinue
+    if ($running) { $running | Stop-Process -Force; $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue }
+    Run flutter build windows --release
+    if (-not $NoLaunch) {
+      Say ($(if ($running) { 'Restarting kMessage' } else { 'Starting kMessage' }))
+      Start-Process (Join-Path $app 'build\windows\x64\runner\Release\kmessage.exe')
+    }
+  }
+
+  # --- phones ----------------------------------------------------------------
+  if ($doPhones) {
+    Say "Building the Android app ($apkMode)"
+    Run flutter build apk "--$apkMode"
+    $apk = Join-Path $app "build\app\outputs\flutter-apk\app-$apkMode.apk"
+    $pkg = (Select-String -Path 'android\app\build.gradle.kts' -Pattern 'applicationId\s*=\s*"(.+)"').Matches[0].Groups[1].Value
+    foreach ($s in $serials) {
+      $model = (& $adb -s $s shell getprop ro.product.model).Trim()
+      Say "Installing on $model ($s)"
+      # --user 0: Samsung's Secure Folder is a second Android user adb can't install into.
+      & $adb -s $s install -r --user 0 $apk
+      if ($LASTEXITCODE) { Warn "install failed on $s (a differently-signed copy installed? uninstall it first)"; continue }
+      if (-not $NoLaunch) { & $adb -s $s shell monkey -p $pkg -c android.intent.category.LAUNCHER 1 *> $null }
+    }
+  }
+} finally {
+  Pop-Location
+}
+
+Say 'Done'
