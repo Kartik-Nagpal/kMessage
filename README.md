@@ -53,10 +53,19 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Message | swipe right | reply (RCS chats only; SMS/MMS can't carry replies) |
 | Thread | swipe left | reveal timestamps |
 | Message | double-click, or hover → 🙂 | tapback (❤️ 👍 👎 😂 😮 🤔) |
-| Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Delete for Me |
+| Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Open/Copy Link · Delete for Me |
+| Link in a message | click / tap | opens in your browser (emails open your mail app) |
 | Composer | `+` | attach a file |
 | Chat, compose, Archived (phone layout) | swipe in from the left edge, or right anywhere in a thread except on an RCS bubble (that replies), or Android's back gesture | the page slides away with your finger over the one beneath (let go early to stay) |
 | Chat list (phone layout) | pull down | reveal the search field |
+
+Links: `https://…`, `www.…`, bare domains like `example.com` or `bit.ly/x`, and email addresses are
+underlined and clickable. A single click waits a moment, since a double-click on the bubble opens
+tapbacks.
+
+Capitalization: each sentence starts with a capital letter (Settings → Capitalize sentences). On
+Android the keyboard starts in Shift, as other apps do. On desktop the first letter is capitalized as
+you type it; to keep it lowercase, press Backspace and type it again.
 
 Swipes follow iOS: rows and bubbles settle with a spring, resist past their limits, and give a
 haptic tick (on phones) when a full swipe or a reply arms and again if you back off. Lists bounce
@@ -74,7 +83,7 @@ name. Sending opens the chat (or your existing chat with that person).
 
 Swipe actions are configurable in **Settings** (gear icon): Read/Unread, Pin, Hide Alerts, Archive,
 Delete, or None. Settings also has theme (system/light/dark), font, text size, notifications,
-Enter-to-send, and typing-indicator options.
+Enter-to-send, capitalization, and typing-indicator options.
 
 **Search** (Phase 3): Google Messages has no server-side search, so kMessage downloads your
 history from the phone in the background and indexes it locally (SQLite FTS5, prefix and

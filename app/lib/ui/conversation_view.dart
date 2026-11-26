@@ -13,6 +13,7 @@ import 'chat_list.dart' show conversationMenu;
 import 'context_menu.dart';
 import 'motion.dart';
 import 'pane_stack.dart';
+import 'text_tools.dart';
 import 'theme.dart';
 
 /// iMessage's six tapbacks, mapped to Google's native reaction types so they
@@ -383,9 +384,29 @@ class _MessageBubbleState extends State<_MessageBubble> with SingleTickerProvide
         if (s.canReply(m)) MenuItem('Reply', CupertinoIcons.reply, () => s.setReplyTo(m.conversationId, m)),
         if (m.text.isNotEmpty)
           MenuItem('Copy', CupertinoIcons.doc_on_doc, () => Clipboard.setData(ClipboardData(text: m.text))),
+        ..._linkItems(findLinks(m.text)),
         MenuItem('Delete for Me', CupertinoIcons.trash, () => s.deleteMessage(m), destructive: true),
       ],
     );
+  }
+
+  /// Open / Copy for the links in a message (named by domain when there are several).
+  static List<MenuItem> _linkItems(List<FoundLink> links) {
+    if (links.isEmpty) return const [];
+    if (links.length == 1) {
+      final l = links.first;
+      return [
+        MenuItem(l.isEmail ? 'Send Email' : 'Open Link', l.isEmail ? CupertinoIcons.mail : CupertinoIcons.compass,
+            () => openLink(l)),
+        MenuItem(l.isEmail ? 'Copy Address' : 'Copy Link', CupertinoIcons.link,
+            () => Clipboard.setData(ClipboardData(text: l.copyText))),
+      ];
+    }
+    return [
+      for (final l in links.take(4))
+        MenuItem('Copy ${l.isEmail ? l.uri.path : l.uri.host}', CupertinoIcons.link,
+            () => Clipboard.setData(ClipboardData(text: l.copyText))),
+    ];
   }
 
   void _openTapbacks() {
@@ -638,9 +659,10 @@ class _BubbleBody extends StatelessWidget {
                                   ]),
                                 ),
                               if (text.isNotEmpty)
-                                Text(text,
-                                    style: KText.body(context).copyWith(
-                                        color: fg, fontStyle: m.isDeleted ? FontStyle.italic : FontStyle.normal)),
+                                if (m.isDeleted)
+                                  Text(text, style: KText.body(context).copyWith(color: fg, fontStyle: FontStyle.italic))
+                                else
+                                  LinkText(text, style: KText.body(context).copyWith(color: fg)),
                             ],
                           ),
                         ),
@@ -867,6 +889,7 @@ class _Composer extends StatefulWidget {
 
 class _ComposerState extends State<_Composer> {
   final _ctrl = TextEditingController();
+  final _capitalizer = SentenceCapitalizer();
   final _focus = FocusNode();
   Timer? _typingTimer;
   bool _typingSent = false;
@@ -905,6 +928,7 @@ class _ComposerState extends State<_Composer> {
     final text = _ctrl.text;
     if (text.trim().isEmpty) return;
     _ctrl.clear();
+    _capitalizer.reset();
     _stopTyping();
     AppScope.read(context).sendText(widget.convId, text);
   }
@@ -921,6 +945,7 @@ class _ComposerState extends State<_Composer> {
     if (at == null || !mounted) return;
     s.scheduleText(widget.convId, _ctrl.text, at);
     _ctrl.clear();
+    _capitalizer.reset();
     _stopTyping();
   }
 
@@ -1017,6 +1042,8 @@ class _ComposerState extends State<_Composer> {
                   child: CupertinoTextField(
                     controller: _ctrl,
                     focusNode: _focus,
+                    textCapitalization: composerCapitalization(s.settings.autoCapitalize),
+                    inputFormatters: composerFormatters(s.settings.autoCapitalize, _capitalizer),
                     enabled: !widget.readOnly,
                     minLines: 1,
                     maxLines: 6,

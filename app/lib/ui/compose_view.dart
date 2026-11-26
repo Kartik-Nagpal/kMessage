@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../data/models.dart';
 import 'app_scope.dart';
+import 'text_tools.dart';
 import 'theme.dart';
 
 /// iMessage-style New Message pane: a "To:" field with recipient tokens and
@@ -20,6 +21,7 @@ class _ComposeViewState extends State<ComposeView> {
   final _toFocus = FocusNode();
   final _group = TextEditingController();
   final _msg = TextEditingController();
+  final _capitalizer = SentenceCapitalizer();
   final List<Contact> _recipients = [];
   bool _sending = false;
 
@@ -152,6 +154,7 @@ class _ComposeViewState extends State<ComposeView> {
                 key: const ValueKey('compose-group'),
                 controller: _group,
                 placeholder: 'Group name (optional)',
+                textCapitalization: TextCapitalization.words,
                 decoration: null,
                 padding: const EdgeInsets.symmetric(vertical: 8),
               ),
@@ -211,6 +214,8 @@ class _ComposeViewState extends State<ComposeView> {
                     key: const ValueKey('compose-message'),
                     controller: _msg,
                     placeholder: 'Message',
+                    textCapitalization: composerCapitalization(s.settings.autoCapitalize),
+                    inputFormatters: composerFormatters(s.settings.autoCapitalize, _capitalizer),
                     minLines: 1,
                     maxLines: 6,
                     keyboardType: TextInputType.multiline,

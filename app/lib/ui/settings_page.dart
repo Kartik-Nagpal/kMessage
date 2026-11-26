@@ -150,6 +150,11 @@ class _SettingsPageState extends State<SettingsPage> {
                       trailing: sw(st.enterToSend, (v) => set(st.copyWith(enterToSend: v))),
                     ),
                     CupertinoListTile(
+                      title: const Text('Capitalize sentences'),
+                      subtitle: const Text('Start each sentence with a capital letter'),
+                      trailing: sw(st.autoCapitalize, (v) => set(st.copyWith(autoCapitalize: v))),
+                    ),
+                    CupertinoListTile(
                       title: const Text('Send typing indicators'),
                       subtitle: const Text('RCS chats only'),
                       trailing: sw(st.sendTypingIndicators, (v) => set(st.copyWith(sendTypingIndicators: v))),

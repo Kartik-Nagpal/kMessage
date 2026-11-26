@@ -29,6 +29,7 @@ class Settings {
     this.swipeLeftSecondary = SwipeKind.mute,
     this.fullSwipe = true,
     this.enterToSend = true,
+    this.autoCapitalize = true,
     this.sendTypingIndicators = true,
     this.backfill = true,
     this.keepInTray = true,
@@ -47,6 +48,9 @@ class Settings {
   final SwipeKind swipeLeftSecondary;
   final bool fullSwipe;
   final bool enterToSend;
+
+  /// Start each sentence with a capital letter in the message boxes.
+  final bool autoCapitalize;
   final bool sendTypingIndicators;
 
   /// Download full message history in the background (powers search).
@@ -74,6 +78,7 @@ class Settings {
     SwipeKind? swipeLeftSecondary,
     bool? fullSwipe,
     bool? enterToSend,
+    bool? autoCapitalize,
     bool? sendTypingIndicators,
     bool? backfill,
     bool? keepInTray,
@@ -92,6 +97,7 @@ class Settings {
         swipeLeftSecondary: swipeLeftSecondary ?? this.swipeLeftSecondary,
         fullSwipe: fullSwipe ?? this.fullSwipe,
         enterToSend: enterToSend ?? this.enterToSend,
+        autoCapitalize: autoCapitalize ?? this.autoCapitalize,
         sendTypingIndicators: sendTypingIndicators ?? this.sendTypingIndicators,
         backfill: backfill ?? this.backfill,
         keepInTray: keepInTray ?? this.keepInTray,
@@ -111,6 +117,7 @@ class Settings {
         'swipeLeftSecondary': swipeLeftSecondary.name,
         'fullSwipe': fullSwipe,
         'enterToSend': enterToSend,
+        'autoCapitalize': autoCapitalize,
         'sendTypingIndicators': sendTypingIndicators,
         'backfill': backfill,
         'keepInTray': keepInTray,
@@ -135,6 +142,7 @@ class Settings {
           j.containsKey('swipeLeftSecondary') ? SwipeKind.parse(j['swipeLeftSecondary']) : d.swipeLeftSecondary,
       fullSwipe: j['fullSwipe'] as bool? ?? d.fullSwipe,
       enterToSend: j['enterToSend'] as bool? ?? d.enterToSend,
+      autoCapitalize: j['autoCapitalize'] as bool? ?? d.autoCapitalize,
       sendTypingIndicators: j['sendTypingIndicators'] as bool? ?? d.sendTypingIndicators,
       backfill: j['backfill'] as bool? ?? d.backfill,
       keepInTray: j['keepInTray'] as bool? ?? d.keepInTray,
