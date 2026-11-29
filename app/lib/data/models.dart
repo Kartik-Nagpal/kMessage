@@ -69,11 +69,21 @@ class Media {
   int get width => json['width'] as int? ?? 0;
   int get height => json['height'] as int? ?? 0;
   bool get isImage => mimeType.startsWith('image/');
+  bool get isVideo => mimeType.startsWith('video/');
   String get actionMessageId => json['actionMessageId'] as String? ?? '';
 
   /// The phone often sends only a thumbnail (or nothing) for older pictures;
   /// the full file needs a `requestFullMedia` round trip.
-  bool get hasFull => id.isNotEmpty && (json['key'] as String? ?? '').isNotEmpty;
+  bool get hasFull => localPath.isNotEmpty || (id.isNotEmpty && (json['key'] as String? ?? '').isNotEmpty);
+
+  /// A file on this device: an attachment still being sent.
+  String get localPath => json['localPath'] as String? ?? '';
+
+  /// An attachment being sent from [path], shown until the phone echoes it.
+  factory Media.local(String id, String path) {
+    final name = path.split(RegExp(r'[/\\]')).last;
+    return Media({'id': id, 'localPath': path, 'name': name, 'mimeType': mimeForName(name)});
+  }
 
   /// The preview thumbnail as its own downloadable media, if the phone sent one.
   Media? get thumbnail {
@@ -95,17 +105,22 @@ class Message {
   final Map<String, dynamic> json;
 
   /// Optimistic local message shown until the phone echoes the real one.
-  factory Message.pending({required String tmpId, required String convId, required String text}) =>
-      Message({
-        'id': tmpId,
-        'tmpId': tmpId,
-        'conversationId': convId,
-        'fromMe': true,
-        'timestamp': DateTime.now().toUtc().toIso8601String(),
-        'text': text,
-        'status': 'sending',
-        'transport': 'pending',
-      });
+  factory Message.pending({
+    required String tmpId,
+    required String convId,
+    required String text,
+    List<Media> media = const [],
+  }) => Message({
+    if (media.isNotEmpty) 'media': [for (final m in media) m.json],
+    'id': tmpId,
+    'tmpId': tmpId,
+    'conversationId': convId,
+    'fromMe': true,
+    'timestamp': DateTime.now().toUtc().toIso8601String(),
+    'text': text,
+    'status': 'sending',
+    'transport': 'pending',
+  });
 
   String get id => json['id'] as String;
   String get conversationId => json['conversationId'] as String? ?? '';
@@ -151,6 +166,16 @@ class Message {
   List<Media> get media => [
         for (final m in (json['media'] as List? ?? const [])) Media(m as Map<String, dynamic>)
       ];
+
+  /// How a message with no text is summarized (chat list, notifications).
+  String get mediaLabel {
+    final m = media;
+    if (m.isEmpty) return '';
+    if (m.every((x) => x.isImage)) return m.length == 1 ? 'Photo' : '${m.length} Photos';
+    if (m.every((x) => x.isVideo)) return m.length == 1 ? 'Video' : '${m.length} Videos';
+    return 'Attachment';
+  }
+
   List<Reaction> get reactions => [
         for (final r in (json['reactions'] as List? ?? const []))
           Reaction(
@@ -193,4 +218,29 @@ class ScheduledMessage {
   final String convId;
   final String text;
   final DateTime sendAt;
+}
+
+/// A MIME type from a file name's extension (what the attachment tray and a
+/// sending bubble need; the core works out the real one when it uploads).
+String mimeForName(String name) {
+  final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+  return switch (ext) {
+    'jpg' || 'jpeg' => 'image/jpeg',
+    'png' => 'image/png',
+    'gif' => 'image/gif',
+    'webp' => 'image/webp',
+    'heic' => 'image/heic',
+    'bmp' => 'image/bmp',
+    'mp4' || 'm4v' => 'video/mp4',
+    'mov' => 'video/quicktime',
+    '3gp' => 'video/3gpp',
+    'webm' => 'video/webm',
+    'mkv' => 'video/x-matroska',
+    'pdf' => 'application/pdf',
+    'mp3' => 'audio/mpeg',
+    'm4a' => 'audio/mp4',
+    'vcf' => 'text/vcard',
+    'txt' => 'text/plain',
+    _ => 'application/octet-stream',
+  };
 }

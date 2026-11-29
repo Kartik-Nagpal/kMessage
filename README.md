@@ -52,7 +52,8 @@ go build -o bin/kcli ./cmd/kcli
 ## Desktop app (Phase 1)
 
 Requires Flutter (installed at `~/.local/flutter`; add `$HOME/.local/flutter/bin` to PATH) and
-`libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev` (WebKitGTK for the sign-in window). The
+`libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev` (WebKitGTK for the sign-in window) and
+`libmpv-dev` (video playback). The
 Linux CMake build compiles the Go core automatically.
 
 **Signing in**: on first launch (or when Google signs you out) click **Sign in with Google**. A
@@ -83,8 +84,9 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Thread | swipe left | reveal timestamps |
 | Message | double-click, or hover → 🙂 | tapback (❤️ 👍 👎 😂 😮 🤔) |
 | Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Open/Copy Link · Delete for Me |
+| Video in a message | click / tap ▶ | downloads it and plays full screen (Space play/pause · Esc or swipe down closes) |
 | Link in a message | click / tap | opens in your browser (emails open your mail app) |
-| Composer | `+` | attach a file |
+| Composer | `+` | attach photos, videos or files: they wait as thumbnails above the text box (scroll sideways, ✕ removes one) and go with Send |
 | Chat, compose, Archived (phone layout) | swipe in from the left edge, or right anywhere in a thread except on an RCS bubble (that replies), or Android's back gesture | the page slides away with your finger over the one beneath (let go early to stay) |
 | Chat list (phone layout) | pull down | reveal the search field |
 

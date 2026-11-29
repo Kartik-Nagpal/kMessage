@@ -12,6 +12,7 @@ import '../services/avatars.dart';
 import '../services/backfill.dart';
 import '../services/device_conditions.dart';
 import '../services/notifications.dart';
+import '../services/video_frame.dart';
 import 'settings.dart';
 
 enum ConnState {
@@ -172,6 +173,16 @@ class AppState extends ChangeNotifier {
   final Set<String> _muted = {}; // the protocol can mute but doesn't report mute state
   final Map<String, Message> _replyTo = {}; // convId -> message being replied to
   final Map<String, Future<String?>> _mediaFiles = {};
+  final Map<String, Future<String?>> _videoThumbs = {};
+  Future<void> _thumbQueue = Future.value();
+
+  /// Takes a still from a video file; swapped out in tests.
+  @visibleForTesting
+  Future<bool> Function(String src, String dst) grabFrame = grabVideoFrame;
+
+  /// Videos up to this size download on sight to make their still; bigger
+  /// ones wait for a tap. Google Messages sends no thumbnail for videos.
+  static const videoAutoDownloadBytes = 25 << 20;
 
   List<String> _loadList(String key) {
     final raw = db.getKv(key);
@@ -249,10 +260,60 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Marks a chat read (no-op if it already is), e.g. from a notification.
+  // Notification actions that arrived before the connection was up (e.g. the
+  // tap started the app); run once it connects.
+  final Set<String> _deferredReads = {};
+  final List<(String, String)> _deferredReplies = [];
+  Timer? _deferredTimer;
+
+  /// Marks a chat read up to its latest message (the notification's Mark as
+  /// Read). Waits for the connection, and for the chat to be known, if needed.
   void markRead(String id) {
     final c = _convs[id];
-    if (c != null && isUnread(c)) toggleRead(id);
+    if (c == null || conn != ConnState.connected) {
+      _deferredReads.add(id);
+      return;
+    }
+    _deferredReads.remove(id);
+    dismissNotification(id);
+    if (_localUnread.remove(id)) _saveList('local_unread', _localUnread);
+    final t = _threads[id];
+    final latest = t?.messages.where((m) => !m.isPending).firstOrNull;
+    final msgId = latest?.id ?? c.lastMessageId;
+    if (msgId.isNotEmpty) {
+      core.call('markRead', {'convId': id, 'msgId': msgId}).catchError((Object e) {
+        _error(e);
+        return null;
+      });
+    }
+    if (c.unread) _convs[id] = Conversation({...c.json, 'unread': false});
+    notifyListeners();
+  }
+
+  /// Sends a notification's inline reply, once connected.
+  void replyFromNotification(String convId, String text) {
+    if (conn == ConnState.connected) {
+      sendText(convId, text);
+    } else {
+      _deferredReplies.add((convId, text));
+    }
+  }
+
+  void _runDeferred() {
+    for (final (convId, text) in List.of(_deferredReplies)) {
+      sendText(convId, text);
+    }
+    _deferredReplies.clear();
+    // The phone replays what we missed just after connecting; give the chats'
+    // latest messages a moment to arrive so "read" covers them.
+    _deferredTimer?.cancel();
+    if (_deferredReads.isEmpty) return;
+    _deferredTimer = Timer(const Duration(seconds: 3), () {
+      if (conn != ConnState.connected) return;
+      for (final id in List.of(_deferredReads)) {
+        if (_convs.containsKey(id)) markRead(id);
+      }
+    });
   }
 
   /// iMessage's swipe-right: toggles read/unread. "Unread" is local-only.
@@ -260,6 +321,7 @@ class AppState extends ChangeNotifier {
     final c = _convs[id];
     if (c == null) return;
     if (isUnread(c)) {
+      dismissNotification(id);
       _localUnread.remove(id);
       _saveList('local_unread', _localUnread);
       if (c.unread) {
@@ -374,13 +436,80 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> sendFile(String convId, String path) async {
+  /// Sends a file. A "Sending…" bubble with the picture (or file) shows
+  /// right away and is replaced when the phone echoes the real message.
+  Future<bool> sendFile(String convId, String path) => _sendFile(convId, _pendingFile(convId, path));
+
+  Message _pendingFile(String convId, String path) {
+    final t = _threadFor(convId);
+    final localId = 'local-${DateTime.now().microsecondsSinceEpoch}-${t.messages.length}';
+    final m = Message.pending(tmpId: localId, convId: convId, text: '', media: [Media.local(localId, path)]);
+    t.upsert(m);
+    notifyListeners();
+    return m;
+  }
+
+  Future<bool> _sendFile(String convId, Message pending) async {
+    final t = _threadFor(convId);
+    final path = pending.media.single.localPath;
     try {
-      await core.call('sendFile', {'convId': convId, 'path': path, 'replyToId': _replyTo.remove(convId)?.id ?? ''});
+      final res = await core.call('sendFile', {
+        'convId': convId,
+        'path': path,
+        'replyToId': _replyTo.remove(convId)?.id ?? '',
+      }) as Map<String, dynamic>?;
+      final tmpId = res?['tmpId'] as String? ?? '';
+      final i = t.messages.indexWhere((m) => m.id == pending.id);
+      if (i >= 0) {
+        if (tmpId.isNotEmpty && t.messages.any((m) => !m.isPending && m.tmpId == tmpId)) {
+          t.messages.removeAt(i); // the phone's echo beat the reply
+        } else {
+          t.messages[i] = Message({...pending.json, 'tmpId': tmpId.isEmpty ? pending.tmpId : tmpId});
+        }
+      }
       notifyListeners();
+      return true;
     } on KcoreException catch (e) {
+      final i = t.messages.indexWhere((m) => m.id == pending.id);
+      if (i >= 0) t.messages[i] = Message({...pending.json, 'status': 'failed'});
       _error(e);
+      notifyListeners();
+      return false;
     }
+  }
+
+  // Attachments picked in the composer, per chat, waiting for Send.
+  final Map<String, List<String>> _attachments = {};
+
+  List<String> attachments(String convId) => List.unmodifiable(_attachments[convId] ?? const <String>[]);
+
+  void addAttachments(String convId, Iterable<String> paths) {
+    final list = _attachments.putIfAbsent(convId, () => []);
+    for (final p in paths) {
+      if (!list.contains(p)) list.add(p);
+    }
+    notifyListeners();
+  }
+
+  void removeAttachment(String convId, String path) {
+    _attachments[convId]?.remove(path);
+    notifyListeners();
+  }
+
+  /// The composer's Send: the attachments (in order), then the text. Every
+  /// bubble shows at once; files upload one at a time so they arrive in order.
+  Future<void> sendDraft(String convId, String text) async {
+    final files = _attachments.remove(convId) ?? const <String>[];
+    final pending = [for (final f in files) _pendingFile(convId, f)];
+    if (pending.isEmpty) {
+      await sendText(convId, text);
+      return;
+    }
+    final caption = text.trim();
+    for (final m in pending) {
+      await _sendFile(convId, m);
+    }
+    if (caption.isNotEmpty) await sendText(convId, caption);
   }
 
   final Set<String> _fullRequested = {};
@@ -408,6 +537,7 @@ class AppState extends ChangeNotifier {
 
   /// Downloads (once) and returns a local path for a media attachment.
   Future<String?> mediaFile(Media media) {
+    if (media.localPath.isNotEmpty) return Future.value(media.localPath);
     if (media.id.isEmpty) return Future.value(null);
     return _mediaFiles.putIfAbsent(media.id, () async {
       final ext = media.mimeType.split('/').last.split(';').first.replaceAll(RegExp(r'[^a-z0-9]'), '');
@@ -422,6 +552,41 @@ class AppState extends ChangeNotifier {
         debugPrint('media download failed: $e');
         return null;
       }
+    });
+  }
+
+  /// A still for a video bubble: the phone's thumbnail if it sent one,
+  /// otherwise a frame from the video, which this downloads (if it isn't too
+  /// big). Stills are made one at a time and kept next to the media.
+  Future<String?> videoThumb(Media media) {
+    final sent = media.thumbnail;
+    if (sent != null) return mediaFile(sent);
+    if (!media.hasFull || media.size > videoAutoDownloadBytes) return Future.value(null);
+    return _videoThumbs.putIfAbsent(media.id, () {
+      final safeId = media.id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+      final path = '$dataDir/media/$safeId.still.jpg';
+      if (File(path).existsSync()) return Future.value(path);
+      final done = Completer<String?>();
+      _thumbQueue = _thumbQueue.then((_) async {
+        String? out;
+        try {
+          final video = await mediaFile(media);
+          if (video == null) {
+            _videoThumbs.remove(media.id); // download failed: try again on a later rebuild
+          } else {
+            final tmp = '$path.tmp';
+            Directory(p.dirname(path)).createSync(recursive: true);
+            if (await grabFrame(video, tmp) && File(tmp).existsSync()) {
+              File(tmp).renameSync(path);
+              out = path;
+            }
+          }
+        } catch (e) {
+          debugPrint('video still failed: $e');
+        }
+        done.complete(out);
+      });
+      return done.future;
     });
   }
 
@@ -645,6 +810,12 @@ class AppState extends ChangeNotifier {
   /// Called when the window regains focus: take back the active web session
   /// if another client (messages.google.com, the phone build) grabbed it.
   Future<void> onFocus() async {
+    // Back to a window or screen showing a chat: its notification is seen.
+    final open = selectedId;
+    if (open != null) {
+      dismissNotification(open);
+      _markRead(open);
+    }
     if (conn == ConnState.browserInactive) {
       try {
         await core.call('reactivate');
@@ -659,6 +830,7 @@ class AppState extends ChangeNotifier {
   Future<void> select(String convId) async {
     selectedId = convId;
     composing = false;
+    dismissNotification(convId);
     if (_localUnread.remove(convId)) _saveList('local_unread', _localUnread);
     final draft = _replyTo[convId];
     if (draft != null && !canReply(draft)) _replyTo.remove(convId);
@@ -1047,6 +1219,7 @@ class AppState extends ChangeNotifier {
         if (was != ConnState.connected && conn == ConnState.connected) {
           if (_convs.isNotEmpty) _maybeStartBackfill();
           avatars.resume();
+          _runDeferred();
         }
         connDetail = e['detail'] as String? ?? '';
         if (conn == ConnState.reauthRequired) hasSession = false;
@@ -1054,7 +1227,13 @@ class AppState extends ChangeNotifier {
         pairEmoji = e['detail'] as String?;
       case 'conversation':
         final c = Conversation(e['conversation'] as Map<String, dynamic>);
+        // Read on the phone or another device: drop our notification too.
+        if ((_convs[c.id]?.unread ?? false) && !c.unread) dismissNotification(c.id);
         _convs[c.id] = c;
+        // A chat we were asked to mark read before we knew it.
+        if (_deferredReads.contains(c.id) && conn == ConnState.connected && !(_deferredTimer?.isActive ?? false)) {
+          scheduleMicrotask(() => markRead(c.id));
+        }
         if (c.deleted && _pins.remove(c.id)) {
           _saveList('pins', _pins);
         } else {
@@ -1085,18 +1264,24 @@ class AppState extends ChangeNotifier {
     final t = _threads[m.conversationId];
     if (t != null) {
       if (m.tmpId.isEmpty && m.fromMe) {
-        // Fallback echo match if the phone didn't carry the tmpId through.
-        t.messages.removeWhere((x) => x.isPending && x.text == m.text);
+        // Fallback echo match if the phone didn't carry the tmpId through:
+        // the oldest sending bubble of the same kind.
+        final i = t.messages.lastIndexWhere(
+          (x) => x.isPending && (m.media.isNotEmpty ? x.media.isNotEmpty : x.media.isEmpty && x.text == m.text),
+        );
+        if (i >= 0) t.messages.removeAt(i);
       }
       t.upsert(m);
     }
     if (!m.fromMe) _typing.remove(m.conversationId);
     final c = _convs[m.conversationId];
     if (c != null && !m.isTombstone && !m.timestamp.isBefore(c.lastMessageAt)) {
-      final open = selectedId == m.conversationId;
+      // Only a chat on screen counts as read: one left open in a closed or
+      // backgrounded app waits (no read receipt) until you come back to it.
+      final open = focused && selectedId == m.conversationId;
       _convs[c.id] = Conversation({
         ...c.json,
-        'preview': m.text.isNotEmpty ? m.text : (m.media.isNotEmpty ? 'Attachment' : c.preview),
+        'preview': m.text.isNotEmpty ? m.text : (m.media.isNotEmpty ? m.mediaLabel : c.preview),
         'previewFromMe': m.fromMe,
         'lastMessageAt': m.timestamp.toUtc().toIso8601String(),
         'lastMessageId': m.id,
@@ -1114,6 +1299,10 @@ class AppState extends ChangeNotifier {
   @visibleForTesting
   Future<void> Function({required String convId, required String title, required String body, required bool sound})
       notify = Notifier.instance.show;
+
+  /// Removes a chat's notification (replaceable in tests).
+  @visibleForTesting
+  Future<void> Function(String convId) dismissNotification = Notifier.instance.dismiss;
 
   /// Newest received-message time already handled (persisted). Messages the
   /// server replays on reconnect come flagged "old"; any of those newer than
@@ -1149,7 +1338,7 @@ class AppState extends ChangeNotifier {
         : (c.isGroup && sender.isNotEmpty ? '$sender · ${c.name}' : c.name);
     final body = !settings.notificationPreview
         ? 'New message'
-        : (m.text.isNotEmpty ? m.text : (m.media.isNotEmpty ? 'Attachment' : 'New message'));
+        : (m.text.isNotEmpty ? m.text : (m.media.isNotEmpty ? m.mediaLabel : 'New message'));
     notify(convId: m.conversationId, title: title, body: body, sound: settings.notificationSound);
   }
 
@@ -1179,6 +1368,7 @@ class AppState extends ChangeNotifier {
     _sub.cancel();
     backfill.stop();
     avatars.dispose();
+    _deferredTimer?.cancel();
     _highlightTimer?.cancel();
     _schedTimer?.cancel();
     super.dispose();

@@ -57,6 +57,20 @@ class AndroidBridge {
     await _wake.invokeMethod('drained');
   }
 
+  /// Runs a notification action (Reply, Mark as Read) once the connection is
+  /// fresh: the tap may come long after the message, with the socket dead and
+  /// the phone dozing. Starts the sync service for network access, then the
+  /// usual catch-up (reconnect if stale, wait for the replay).
+  Future<void> runAction(void Function() action) async {
+    try {
+      await _android.invokeMethod('startSync');
+    } catch (e) {
+      debugPrint('startSync failed');
+    }
+    await onWake();
+    action();
+  }
+
   // Settings page helpers.
   Future<bool> listenerEnabled() async => await _android.invokeMethod<bool>('listenerEnabled') ?? false;
   Future<void> openListenerSettings() => _android.invokeMethod('openListenerSettings');

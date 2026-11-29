@@ -3,10 +3,14 @@ package dev.kmessage.kmessage
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
@@ -65,6 +69,19 @@ object Engines {
                     open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${app.packageName}")))
                     result.success(null)
                 }
+                // A notification action (Reply / Mark as Read): stay online while it runs.
+                "startSync" -> {
+                    SyncService.start(app); result.success(null)
+                }
+                // A still for a video bubble (Google Messages sends none for videos).
+                "videoFrame" -> {
+                    val src = call.argument<String>("src")!!
+                    val dst = call.argument<String>("dst")!!
+                    Thread {
+                        val ok = videoFrame(src, dst)
+                        Handler(Looper.getMainLooper()).post { result.success(ok) }
+                    }.start()
+                }
                 "getHideGoogle" -> result.success(Prefs.hideGoogle(app))
                 "setHideGoogle" -> {
                     Prefs.setHideGoogle(app, call.arguments == true); result.success(null)
@@ -88,4 +105,27 @@ object Prefs {
     private fun p(c: Context) = c.getSharedPreferences("kmessage", Context.MODE_PRIVATE)
     fun hideGoogle(c: Context) = p(c).getBoolean("hide_google", true)
     fun setHideGoogle(c: Context, v: Boolean) = p(c).edit().putBoolean("hide_google", v).apply()
+}
+
+/** Writes a JPEG (at most 520 px wide) of a frame near the start of [src] to [dst]. */
+internal fun videoFrame(src: String, dst: String): Boolean = try {
+    val r = MediaMetadataRetriever()
+    try {
+        r.setDataSource(src)
+        val frame = r.getFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: r.frameAtTime
+        if (frame == null) {
+            false
+        } else {
+            val still = if (frame.width > 520) {
+                Bitmap.createScaledBitmap(frame, 520, (frame.height * 520 / frame.width).coerceAtLeast(1), true)
+            } else {
+                frame
+            }
+            java.io.FileOutputStream(dst).use { still.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        }
+    } finally {
+        r.release()
+    }
+} catch (e: Exception) {
+    false
 }

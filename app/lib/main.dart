@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:media_kit/media_kit.dart' show MediaKit;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -24,6 +26,11 @@ import 'ui/theme.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  try {
+    MediaKit.ensureInitialized(); // video playback
+  } catch (e) {
+    debugPrint('video playback unavailable: $e');
+  }
   final core = Kcore.instance;
   // Android has no XDG/AppData folder: use the app's private storage.
   final dir = Platform.isAndroid ? p.join((await getApplicationSupportDirectory()).path, 'kmessage') : '';
@@ -43,8 +50,9 @@ Future<void> main(List<String> args) async {
       DesktopShell.instance?.show();
       state.select(convId);
     },
-    onReply: (convId, text) => state.sendText(convId, text),
-    onMarkRead: state.markRead,
+    // Android: reconnect first if needed (the tap may come long after the message).
+    onReply: (convId, text) => _afterWake(() => state.replyFromNotification(convId, text)),
+    onMarkRead: (convId) => _afterWake(() => state.markRead(convId)),
   );
   runApp(AppScope(state: state, child: const KMessageApp()));
   DesktopShell.init(state, startHidden: args.contains(hiddenArg));
@@ -56,8 +64,16 @@ Future<void> main(List<String> args) async {
     AndroidBridge(state).init();
   }
   state.connect();
+  // Reply / Mark as Read tapped while kMessage wasn't running.
+  if (Platform.isAndroid) unawaited(Notifier.instance.drainPending());
   // Started in the background by a Google Messages notification: catch up.
   if (Platform.isAndroid && !state.focused) AndroidBridge.instance?.onWake(fresh: true);
+}
+
+void _afterWake(void Function() action) {
+  final b = AndroidBridge.instance;
+  if (b == null) return action();
+  unawaited(b.runAction(action));
 }
 
 class KMessageApp extends StatelessWidget {

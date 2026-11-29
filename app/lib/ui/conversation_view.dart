@@ -15,6 +15,7 @@ import 'motion.dart';
 import 'pane_stack.dart';
 import 'text_tools.dart';
 import 'theme.dart';
+import 'video_viewer.dart';
 
 /// iMessage's six tapbacks, mapped to Google's native reaction types so they
 /// render as real reactions on Android (‼️ → 😮, ❓ → 🤔).
@@ -611,7 +612,8 @@ class _BubbleBody extends StatelessWidget {
     final text = m.isDeleted ? 'Message deleted' : m.text;
     final reactions = m.reactions.where((x) => x.emoji.isNotEmpty).toList();
     final images = m.media.where((x) => x.isImage).toList();
-    final files = m.media.where((x) => !x.isImage).toList();
+    final videos = m.media.where((x) => x.isVideo).toList();
+    final files = m.media.where((x) => !x.isImage && !x.isVideo).toList();
     final maxW = MediaQuery.sizeOf(context).width * 0.4 + 120;
 
     return Padding(
@@ -638,7 +640,15 @@ class _BubbleBody extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       for (final img in images)
-                        Padding(padding: const EdgeInsets.only(bottom: 2), child: _MediaImage(media: img, messageId: m.id)),
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 2),
+                          child: _MediaImage(media: img, messageId: m.id),
+                        ),
+                      for (final v in videos)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 2),
+                          child: _MediaVideo(media: v, messageId: m.id),
+                        ),
                       if (text.isNotEmpty || files.isNotEmpty)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
@@ -786,6 +796,95 @@ class _MediaImage extends StatelessWidget {
   }
 }
 
+/// A video in a bubble: its thumbnail with a play button. Tapping downloads
+/// the full video (once) and plays it full screen.
+class _MediaVideo extends StatefulWidget {
+  const _MediaVideo({required this.media, required this.messageId});
+  final Media media;
+  final String messageId;
+
+  @override
+  State<_MediaVideo> createState() => _MediaVideoState();
+}
+
+class _MediaVideoState extends State<_MediaVideo> {
+  bool _loading = false;
+  bool _failed = false;
+
+  Future<void> _play() async {
+    if (_loading) return;
+    final s = AppScope.read(context);
+    final media = widget.media;
+    if (!media.hasFull) {
+      // Only the thumbnail so far: ask the phone for the video itself.
+      s.requestFullMedia(widget.messageId, media, retry: true);
+      setState(() => _failed = true);
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    final path = await s.mediaFile(media);
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _failed = path == null;
+    });
+    if (path != null) openVideoViewer(context, path);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final media = widget.media;
+    if (!media.hasFull) s.requestFullMedia(widget.messageId, media);
+    final aspect = media.width > 0 && media.height > 0 ? media.width / media.height : 16 / 9;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: SizedBox(
+        width: 260,
+        child: AspectRatio(
+          aspectRatio: aspect.clamp(0.4, 2.5),
+          child: GestureDetector(
+            key: ValueKey('video-${media.id}'),
+            behavior: HitTestBehavior.opaque,
+            onTap: _play,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Container(color: const Color(0xFF1C1C1E)),
+                FutureBuilder<String?>(
+                  key: ValueKey('still-${media.id}'),
+                  future: s.videoThumb(media),
+                  builder: (context, snap) => snap.data == null
+                      ? const SizedBox.shrink()
+                      : Image.file(File(snap.data!), fit: BoxFit.cover, cacheWidth: 520),
+                ),
+                Center(
+                  child: Container(
+                    width: 52,
+                    height: 52,
+                    decoration: const BoxDecoration(color: Color(0x99000000), shape: BoxShape.circle),
+                    child: _loading
+                        ? const CupertinoActivityIndicator(color: Color(0xFFFFFFFF))
+                        : Icon(
+                            _failed ? CupertinoIcons.arrow_clockwise : CupertinoIcons.play_fill,
+                            key: const ValueKey('video-play'),
+                            color: const Color(0xFFFFFFFF),
+                            size: 26,
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _Tombstone extends StatelessWidget {
   const _Tombstone(this.m);
   final Message m;
@@ -925,12 +1024,13 @@ class _ComposerState extends State<_Composer> {
   }
 
   void _send() {
+    final s = AppScope.read(context);
     final text = _ctrl.text;
-    if (text.trim().isEmpty) return;
+    if (text.trim().isEmpty && s.attachments(widget.convId).isEmpty) return;
     _ctrl.clear();
     _capitalizer.reset();
     _stopTyping();
-    AppScope.read(context).sendText(widget.convId, text);
+    s.sendDraft(widget.convId, text);
   }
 
   void _sendLaterMenu(Offset at) {
@@ -951,11 +1051,16 @@ class _ComposerState extends State<_Composer> {
 
   Future<void> _attach() async {
     final s = AppScope.read(context);
-    final file = await openFile(acceptedTypeGroups: const [
-      XTypeGroup(label: 'Images & video', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'mp4', 'mov']),
-      XTypeGroup(label: 'All files'),
-    ]);
-    if (file != null) await s.sendFile(widget.convId, file.path);
+    // Picked files wait in the tray above the text box until Send.
+    final files = await openFiles(
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'Images & video', extensions: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'mp4', 'mov']),
+        XTypeGroup(label: 'All files'),
+      ],
+    );
+    if (files.isEmpty) return;
+    s.addAttachments(widget.convId, files.map((f) => f.path));
+    _focus.requestFocus();
   }
 
   @override
@@ -976,7 +1081,10 @@ class _ComposerState extends State<_Composer> {
     }
     final reply = s.replyTo(widget.convId);
     final accent = widget.rcs ? KColors.rcsBlue : KColors.smsGreen;
-    final canSend = _ctrl.text.trim().isNotEmpty && !widget.readOnly;
+    final attached = s.attachments(widget.convId);
+    final canSend = (_ctrl.text.trim().isNotEmpty || attached.isNotEmpty) && !widget.readOnly;
+    // Send Later carries text only.
+    final canSchedule = canSend && attached.isEmpty;
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
       child: Column(
@@ -1006,10 +1114,13 @@ class _ComposerState extends State<_Composer> {
                 ],
               ),
             ),
+          if (attached.isNotEmpty)
+            _AttachmentTray(paths: attached, onRemove: (path) => s.removeAttachment(widget.convId, path)),
           Row(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               GestureDetector(
+                key: const ValueKey('attach-button'),
                 onTap: widget.readOnly ? null : _attach,
                 child: Container(
                   width: 32,
@@ -1067,8 +1178,8 @@ class _ComposerState extends State<_Composer> {
                 key: const ValueKey('send-button'),
                 onTap: canSend ? _send : null,
                 // Right-click / long-press: Send Later…
-                onSecondaryTapUp: canSend ? (d) => _sendLaterMenu(d.globalPosition) : null,
-                onLongPressStart: canSend ? (d) => _sendLaterMenu(d.globalPosition) : null,
+                onSecondaryTapUp: canSchedule ? (d) => _sendLaterMenu(d.globalPosition) : null,
+                onLongPressStart: canSchedule ? (d) => _sendLaterMenu(d.globalPosition) : null,
                 child: AnimatedOpacity(
                   duration: const Duration(milliseconds: 120),
                   opacity: canSend ? 1 : 0.35,
@@ -1081,6 +1192,120 @@ class _ComposerState extends State<_Composer> {
                 ),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Attachments waiting for Send: thumbnails in a row that scrolls sideways,
+/// each with an ✕ to take it out of the message.
+class _AttachmentTray extends StatelessWidget {
+  const _AttachmentTray({required this.paths, required this.onRemove});
+  final List<String> paths;
+  final void Function(String path) onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 84,
+      margin: const EdgeInsets.only(left: 40, bottom: 6),
+      child: ListView.separated(
+        key: const ValueKey('attachment-tray'),
+        scrollDirection: Axis.horizontal,
+        itemCount: paths.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 8),
+        itemBuilder: (context, i) => _AttachmentChip(
+          key: ValueKey('attachment-${paths[i]}'),
+          path: paths[i],
+          onRemove: () => onRemove(paths[i]),
+        ),
+      ),
+    );
+  }
+}
+
+class _AttachmentChip extends StatelessWidget {
+  const _AttachmentChip({super.key, required this.path, required this.onRemove});
+  final String path;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final media = Media.local('draft-${path.hashCode}', path);
+    final secondary = KColors.secondaryText.resolveFrom(context);
+    Widget fileTile(IconData icon) => Padding(
+      padding: const EdgeInsets.all(6),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, size: 22, color: secondary),
+          const SizedBox(height: 4),
+          Text(
+            media.name,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: KText.secondary(context, size: 10),
+          ),
+        ],
+      ),
+    );
+    final Widget body;
+    if (media.isImage) {
+      body = Image.file(
+        File(path),
+        fit: BoxFit.cover,
+        cacheWidth: 200,
+        errorBuilder: (_, _, _) => fileTile(CupertinoIcons.photo),
+      );
+    } else if (media.isVideo) {
+      body = Stack(
+        fit: StackFit.expand,
+        children: [
+          Container(color: const Color(0xFF1C1C1E)),
+          FutureBuilder<String?>(
+            future: s.videoThumb(media),
+            builder: (_, snap) =>
+                snap.data == null ? const SizedBox.shrink() : Image.file(File(snap.data!), fit: BoxFit.cover),
+          ),
+          const Center(child: Icon(CupertinoIcons.play_fill, color: Color(0xFFFFFFFF), size: 22)),
+        ],
+      );
+    } else {
+      body = fileTile(CupertinoIcons.doc);
+    }
+    return SizedBox(
+      width: 84,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            top: 6,
+            right: 6,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: ColoredBox(color: KColors.incomingBubble.resolveFrom(context), child: body),
+            ),
+          ),
+          Positioned(
+            top: 0,
+            right: 0,
+            child: GestureDetector(
+              key: const ValueKey('attachment-remove'),
+              onTap: onRemove,
+              child: Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: const Color(0xCC3A3A3C),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: const Color(0xFFFFFFFF), width: 1.5),
+                ),
+                child: const Icon(CupertinoIcons.xmark, size: 11, color: Color(0xFFFFFFFF)),
+              ),
+            ),
           ),
         ],
       ),

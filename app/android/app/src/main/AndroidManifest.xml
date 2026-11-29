@@ -48,6 +48,11 @@
             android:name=".SyncService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
+        <!-- Notification buttons (Reply, Mark as Read): without this receiver
+             flutter_local_notifications drops the tap. -->
+        <receiver
+            android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver"
+            android:exported="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data
