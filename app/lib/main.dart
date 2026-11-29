@@ -46,10 +46,7 @@ Future<void> main(List<String> args) async {
   final state = AppState(core, db,
       hasSession: init['hasSession'] as bool? ?? false, dataDir: init['dataDir'] as String);
   await Notifier.instance.init(
-    onOpen: (convId) {
-      DesktopShell.instance?.show();
-      state.select(convId);
-    },
+    onOpen: (convId) => _openChat(state, convId),
     // Android: reconnect first if needed (the tap may come long after the message).
     onReply: (convId, text) => _afterWake(() => state.replyFromNotification(convId, text)),
     onMarkRead: (convId) => _afterWake(() => state.markRead(convId)),
@@ -70,6 +67,15 @@ Future<void> main(List<String> args) async {
   if (Platform.isAndroid && !state.focused) AndroidBridge.instance?.onWake(fresh: true);
 }
 
+final _navigator = GlobalKey<NavigatorState>();
+
+/// A notification was clicked: show its chat, above any page left open.
+void _openChat(AppState state, String convId) {
+  DesktopShell.instance?.show();
+  _navigator.currentState?.popUntil((r) => r.isFirst);
+  state.select(convId);
+}
+
 void _afterWake(void Function() action) {
   final b = AndroidBridge.instance;
   if (b == null) return action();
@@ -84,6 +90,7 @@ class KMessageApp extends StatelessWidget {
     final st = AppScope.of(context).settings;
     final font = st.fontFamily;
     return CupertinoApp(
+      navigatorKey: _navigator,
       title: 'kMessage',
       debugShowCheckedModeBanner: false,
       theme: CupertinoThemeData(
@@ -118,6 +125,15 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) _askPermissionOnce();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _openTappedChat());
+  }
+
+  /// Android: a notification tapped after the app was closed starts a new
+  /// activity, which the notifications plugin doesn't report; MainActivity
+  /// keeps the chat for us to collect here.
+  Future<void> _openTappedChat() async {
+    final convId = await AndroidBridge.instance?.takeTappedChat();
+    if (convId != null && mounted) _openChat(AppScope.read(context), convId);
   }
 
   static bool _askedPermission = false;
@@ -149,6 +165,7 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
       }
       s.onFocus();
       s.conditions.refresh();
+      _openTappedChat();
     }
   }
 

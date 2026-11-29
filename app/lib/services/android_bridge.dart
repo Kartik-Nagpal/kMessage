@@ -71,6 +71,16 @@ class AndroidBridge {
     action();
   }
 
+  /// The chat of a notification tapped while the app was closed, once.
+  Future<String?> takeTappedChat() async {
+    try {
+      final id = await _android.invokeMethod<String>('takeTappedChat');
+      return (id == null || id.isEmpty) ? null : id;
+    } catch (e) {
+      return null;
+    }
+  }
+
   // Settings page helpers.
   Future<bool> listenerEnabled() async => await _android.invokeMethod<bool>('listenerEnabled') ?? false;
   Future<void> openListenerSettings() => _android.invokeMethod('openListenerSettings');

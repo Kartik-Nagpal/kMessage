@@ -148,6 +148,22 @@ void main() {
     s.dispose();
   });
 
+  test('a notification tapped while the app was closed is collected once', () async {
+    final s = make(FakeCore());
+    const android = MethodChannel('test/android2');
+    String? held = 'c';
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(android, (call) async {
+      if (call.method != 'takeTappedChat') return null;
+      final id = held;
+      held = null;
+      return id;
+    });
+    final b = AndroidBridge(s, wake: const MethodChannel('test/wake2'), android: android);
+    expect(await b.takeTappedChat(), 'c');
+    expect(await b.takeTappedChat(), isNull);
+    s.dispose();
+  });
+
   group('Notifier', () {
     late List<String> got;
     setUp(() async {

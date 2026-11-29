@@ -26,6 +26,9 @@ object Engines {
     private const val ID = "main"
     private var wakeChannel: MethodChannel? = null
 
+    /** A notification's chat, tapped while no activity was alive (see MainActivity). */
+    @Volatile var tappedChat: String? = null
+
     fun get(context: Context): FlutterEngine {
         FlutterEngineCache.getInstance().get(ID)?.let { return it }
         val app = context.applicationContext
@@ -70,6 +73,9 @@ object Engines {
                     result.success(null)
                 }
                 // A notification action (Reply / Mark as Read): stay online while it runs.
+                "takeTappedChat" -> {
+                    result.success(tappedChat); tappedChat = null
+                }
                 "startSync" -> {
                     SyncService.start(app); result.success(null)
                 }
