@@ -94,7 +94,15 @@ try {
   # --- phones ----------------------------------------------------------------
   if ($doPhones) {
     Say "Building the Android app ($apkMode)"
-    Run flutter build apk "--$apkMode"
+    # Only the CPU types of the phones plugged in: a smaller APK and a faster build.
+    $plat = @{ 'arm64-v8a' = 'android-arm64'; 'armeabi-v7a' = 'android-arm'; 'x86_64' = 'android-x64' }
+    $targets = @($serials | ForEach-Object { $plat[(& $adb -s $_ shell getprop ro.product.cpu.abi).Trim()] } |
+        Where-Object { $_ } | Select-Object -Unique)
+    if ($targets) {
+      Run flutter build apk "--$apkMode" --target-platform ($targets -join ',')
+    } else {
+      Run flutter build apk "--$apkMode"
+    }
     $apk = Join-Path $app "build\app\outputs\flutter-apk\app-$apkMode.apk"
     $pkg = (Select-String -Path 'android\app\build.gradle.kts' -Pattern 'applicationId\s*=\s*"(.+)"').Matches[0].Groups[1].Value
     foreach ($s in $serials) {

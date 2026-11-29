@@ -83,6 +83,12 @@ if ((desktop)); then
     else
       say "Starting kMessage"
     fi
+    # Run from a terminal without the desktop's display (ssh, an agent): borrow it.
+    if [[ -z ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && command -v systemctl >/dev/null; then
+      while IFS='=' read -r k v; do
+        case "$k" in DISPLAY | WAYLAND_DISPLAY | XAUTHORITY | DBUS_SESSION_BUS_ADDRESS) export "$k=$v" ;; esac
+      done < <(systemctl --user show-environment 2>/dev/null)
+    fi
     setsid -f "$exe" >/dev/null 2>&1 </dev/null
   fi
 fi
@@ -90,7 +96,19 @@ fi
 # --- phones --------------------------------------------------------------------
 if ((phones)); then
   say "Building the Android app ($apk_mode)"
-  flutter build apk "--$apk_mode"
+  # Only the CPU types of the phones plugged in: a smaller APK and a faster build.
+  declare -A plat=([arm64-v8a]=android-arm64 [armeabi-v7a]=android-arm [x86_64]=android-x64)
+  targets=()
+  for s in "${serials[@]}"; do
+    abi=$("$adb" -s "$s" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')
+    t=${plat[$abi]:-}
+    [[ -n $t && " ${targets[*]} " != *" $t "* ]] && targets+=("$t")
+  done
+  if ((${#targets[@]})); then
+    flutter build apk "--$apk_mode" --target-platform "$(IFS=,; echo "${targets[*]}")"
+  else
+    flutter build apk "--$apk_mode"
+  fi
   apk="$app/build/app/outputs/flutter-apk/app-$apk_mode.apk"
   pkg=$(grep -m1 'applicationId' android/app/build.gradle.kts | sed -E 's/.*"(.*)".*/\1/')
   for s in "${serials[@]}"; do
