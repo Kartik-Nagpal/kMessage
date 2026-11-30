@@ -152,8 +152,8 @@ class DesktopShell {
     exit(0);
   }
 
-  /// Writes ~/.local/share/applications/dev.kmessage.kmessage.desktop so the
-  /// dock can match the window (WM_CLASS dev.kmessage.kmessage) to an app:
+  /// Writes ~/.local/share/applications/com.knagpal.kmessage.desktop so the
+  /// dock can match the window (WM_CLASS com.knagpal.kmessage) to an app:
   /// without it GNOME's dock shows nothing, and there is no launcher to pin or
   /// find in the app grid. Release builds only, so a `flutter run` session
   /// doesn't point the launcher at a debug bundle.
@@ -171,10 +171,13 @@ class DesktopShell {
           'Comment=Google Messages on the desktop\n'
           'Exec="$exe"\n'
           'Icon=$icon\n'
-          'StartupWMClass=dev.kmessage.kmessage\n'
+          'StartupWMClass=com.knagpal.kmessage\n'
           'Categories=Network;Chat;InstantMessaging;\n'
           'Terminal=false\n';
-      final f = File('$dataHome/applications/dev.kmessage.kmessage.desktop');
+      // The entry from before the app ID changed, which would list kMessage twice.
+      final old = File('$dataHome/applications/dev.kmessage.kmessage.desktop');
+      if (old.existsSync()) old.deleteSync();
+      final f = File('$dataHome/applications/com.knagpal.kmessage.desktop');
       if (f.existsSync() && f.readAsStringSync() == entry) return;
       f.parent.createSync(recursive: true);
       f.writeAsStringSync(entry);

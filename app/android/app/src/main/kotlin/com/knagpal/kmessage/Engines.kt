@@ -1,4 +1,4 @@
-package dev.kmessage.kmessage
+package com.knagpal.kmessage
 
 import android.content.Context
 import android.content.Intent

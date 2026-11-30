@@ -1,4 +1,4 @@
-package dev.kmessage.kmessage
+package com.knagpal.kmessage
 
 import android.app.Notification
 import android.app.NotificationChannel

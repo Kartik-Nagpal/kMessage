@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -5,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "dev.kmessage.kmessage"
+    namespace = "com.knagpal.kmessage"
     compileSdk = 37 // flutter_local_notifications needs 37
     ndkVersion = flutter.ndkVersion
 
@@ -16,8 +18,7 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "dev.kmessage.kmessage"
+        applicationId = "com.knagpal.kmessage" // permanent: changing it makes a separate app
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -31,11 +32,24 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") } // the ABIs libkcore.so is built for
     }
 
+    // Release key: android/key.properties (gitignored) names the keystore
+    // (see README "Releases"). Without it, release builds fall back to the
+    // debug key so a fresh clone still builds; release.sh refuses those.
+    val keyProps = Properties().apply {
+        rootProject.file("key.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+    }
+    signingConfigs {
+        if (!keyProps.isEmpty) create("release") {
+            storeFile = file(keyProps.getProperty("storeFile"))
+            storePassword = keyProps.getProperty("storePassword")
+            keyAlias = keyProps.getProperty("keyAlias")
+            keyPassword = keyProps.getProperty("keyPassword")
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 }

@@ -5,7 +5,7 @@
 #   ./install.sh               desktop + all phones
 #   ./install.sh --desktop     desktop only
 #   ./install.sh --phones      phones only
-#   ./install.sh --release     release APK instead of debug (still debug-signed)
+#   ./install.sh --release     release APK instead of debug (release key if set up, see README "Releases")
 #   ./install.sh --no-launch   install without (re)starting the app
 #
 # Finds Flutter and the Android SDK on PATH, or at ~/.local/flutter and

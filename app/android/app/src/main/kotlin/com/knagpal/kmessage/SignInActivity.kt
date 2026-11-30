@@ -1,4 +1,4 @@
-package dev.kmessage.kmessage
+package com.knagpal.kmessage
 
 import android.annotation.SuppressLint
 import android.app.Activity

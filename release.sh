@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Builds a release-signed Android APK and publishes it as a GitHub Release
+# (tag v<version> from app/pubspec.yaml), for sideloading or Obtainium.
+#
+#   ./release.sh             build, verify, tag and publish
+#   ./release.sh --dry-run   build and verify only; print what would be published
+#
+# Before each release, bump `version:` in app/pubspec.yaml: the name (0.1.0)
+# becomes the tag, and the build number after `+` must go up every release,
+# or Android refuses to install the update. Needs app/android/key.properties
+# (see README "Releases") and the GitHub CLI (`gh`), signed in.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+app="$root/app"
+
+dry=0
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) dry=1 ;;
+    -h | --help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
+  esac
+done
+
+say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+die() { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
+
+for d in "$HOME/.local/flutter/bin" "$HOME/.local/go/bin"; do
+  [[ -d $d && ":$PATH:" != *":$d:"* ]] && PATH="$d:$PATH"
+done
+command -v flutter >/dev/null || die "flutter not found (PATH or ~/.local/flutter)"
+command -v gh >/dev/null || die "gh (GitHub CLI) not found"
+
+apksigner=""
+for sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/.local/android" "$HOME/Android/Sdk"; do
+  [[ -n $sdk && -d $sdk/build-tools ]] || continue
+  apksigner="$(ls -d "$sdk"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -1)"
+  [[ -n $apksigner ]] && break
+done
+[[ -n $apksigner ]] || die "apksigner not found (Android SDK build-tools)"
+
+# --- what to release -----------------------------------------------------------
+[[ -f $app/android/key.properties ]] || die "app/android/key.properties missing: release builds would be debug-signed (see README \"Releases\")"
+
+version_line="$(grep -m1 '^version:' "$app/pubspec.yaml" | awk '{print $2}')"
+name="${version_line%%+*}" code="${version_line#*+}"
+[[ $name != "$version_line" && $code =~ ^[0-9]+$ ]] || die "app/pubspec.yaml version must look like 1.2.3+4 (got $version_line)"
+tag="v$name"
+
+cd "$root"
+if [[ -n $(git status --porcelain) ]]; then
+  ((dry)) && echo "note: uncommitted changes (a real release refuses these)" || die "uncommitted changes: commit or stash them first"
+fi
+git fetch --quiet --tags origin
+git rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "tag $tag already exists: bump the version in app/pubspec.yaml"
+head="$(git rev-parse HEAD)"
+git branch -r --contains "$head" | grep -q . || ((dry)) || die "HEAD isn't pushed: git push first"
+
+prev="$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)"
+if [[ -n $prev ]]; then
+  prev_line="$(git show "$prev:app/pubspec.yaml" | grep -m1 '^version:' | awk '{print $2}')"
+  prev_code="${prev_line#*+}"
+  ((code > prev_code)) || die "build number +$code must be higher than $prev's +$prev_code (app/pubspec.yaml)"
+fi
+
+# --- build and check the signature ---------------------------------------------
+say "Building $tag (build $code)"
+# One universal APK (arm64-v8a + x86_64). Don't switch to --split-per-abi
+# later: it changes the version codes, and installs from this APK stop updating.
+(cd "$app" && flutter build apk --release)
+apk="$app/build/app/outputs/flutter-apk/app-release.apk"
+
+say "Checking the signature"
+certs="$("$apksigner" verify --print-certs "$apk")"
+grep -q 'CN=Android Debug' <<<"$certs" && die "APK is debug-signed: check app/android/key.properties"
+sha256="$(grep -m1 'certificate SHA-256 digest' <<<"$certs" | awk '{print $NF}')"
+echo "signing certificate SHA-256: $sha256"
+
+out="$app/build/release/kMessage-$name.apk"
+mkdir -p "$(dirname "$out")"
+cp "$apk" "$out"
+
+# --- notes and publish -----------------------------------------------------------
+notes="$(mktemp)"
+trap 'rm -f "$notes"' EXIT
+{
+  echo "## Changes"
+  if [[ -n $prev ]]; then git log --format='- %s' "$prev..HEAD"; else git log --format='- %s' -20; fi
+  echo
+  echo "## Install"
+  echo "Download \`kMessage-$name.apk\` and open it on your phone, or track this repo in Obtainium."
+  echo
+  echo "Signing certificate SHA-256: \`$sha256\`"
+} >"$notes"
+
+if ((dry)); then
+  say "Dry run: would publish $tag at ${head:0:7} with $(basename "$out") ($(du -h "$out" | cut -f1))"
+  cat "$notes"
+  echo; echo "APK: $out"
+  exit 0
+fi
+
+say "Publishing $tag"
+gh release create "$tag" "$out" --target "$head" --title "kMessage $name" --notes-file "$notes"

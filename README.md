@@ -24,7 +24,7 @@ and (re)starts it everywhere:
 |---|---|---|
 | `--desktop` | `-Desktop` | this computer only |
 | `--phones` | `-Phones` | phones only |
-| `--release` | `-Release` | release APK instead of debug (still debug-signed) |
+| `--release` | `-Release` | release APK instead of debug (release key if set up, see README "Releases") |
 | `--no-launch` | `-NoLaunch` | install without (re)starting the app |
 
 - **Phones:** turn on USB debugging (Settings → Developer options), plug in, unlock, and tap
@@ -217,7 +217,7 @@ compileSdk 37 — `build-tools/36.0.0`, `ndk/28.2.13676358`), and a JDK at `~/.l
 ```sh
 flutter config --android-sdk ~/.local/android --jdk-dir ~/.local/jdk
 cd app
-flutter build apk --debug                       # or --release (debug-signed for now)
+flutter build apk --debug                       # or --release (see "Releases" below)
 adb install -r --user 0 build/app/outputs/flutter-apk/app-debug.apk
 ```
 
@@ -251,6 +251,30 @@ one seen notify once each, even across restarts. Data lives in the app's private
 yourself didn't produce a Google Messages notification, so it hasn't fired yet (logcat tag
 `kmessage-listener` shows it) — and whether Samsung's battery management closes the live
 connection overnight.
+
+## Releases
+
+Android releases are GitHub Releases with one release-signed APK (arm64-v8a + x86_64), which
+can be installed directly or tracked in [Obtainium](https://github.com/ImranR98/Obtainium).
+
+1. Bump `version:` in `app/pubspec.yaml`. The name (`0.2.0`) becomes the tag `v0.2.0`, and the
+   build number after `+` must be higher than the last release's, or phones refuse the update.
+2. Commit and push.
+3. Run `./release.sh`. It refuses uncommitted changes, an existing tag, an unpushed HEAD, a build
+   number that didn't go up, or a debug-signed APK. It then builds, verifies the signature, and
+   publishes the release with the commits since the previous tag as notes.
+   `./release.sh --dry-run` builds and verifies only.
+
+**Signing key**: `app/android/key.properties` (gitignored) points at the keystore, which lives
+outside the repo (`~/.local/share/kmessage-signing/`, with a copy of `key.properties`). Without
+that file, release builds fall back to the debug key. **Back the keystore up**: an APK signed
+with a different key can't update an installed one. Users then have to uninstall, which loses
+the pairing. The certificate's SHA-256 is printed in each release's notes, for Obtainium's
+"expected signing certificate" option:
+`aecfb8b343abd312ec235f41e09c75252878bcf9c19217d912039d6e8e9483d6`.
+
+Installs made by `install.sh` without `--release` are debug-signed. Replacing one with a release
+build (or the reverse) needs an uninstall first.
 
 ## Phase 0 runbook
 
