@@ -200,8 +200,8 @@ the chat) · trackpad two-finger swipes on chat rows · tray icon + close-to-tra
 
 ## Android
 
-Same Flutter app and Go core: Gradle cross-compiles `core/ffi` into `libkcore.so` (arm64-v8a and
-x86_64, 16 KB page aligned) with the NDK, and Dart loads it through the same dart:ffi bridge as
+Same Flutter app and Go core: Gradle cross-compiles `core/ffi` into `libkcore.so` (arm64-v8a, which
+covers 64-bit ARM phones but not emulators or 32-bit phones; 16 KB page aligned) with the NDK, and Dart loads it through the same dart:ffi bridge as
 desktop. Below 700 px wide the app shows one pane at a time (list → chat or compose, Archived,
 Spam), sliding between them as iOS does, and long-press opens the menus right-click opens on
 desktop. Swiping in from the left edge (or right anywhere in a thread) drags the chat off the list, which keeps its scroll
@@ -254,7 +254,7 @@ connection overnight.
 
 ## Releases
 
-Android releases are GitHub Releases with one release-signed APK (arm64-v8a + x86_64), which
+Android releases are GitHub Releases with one release-signed APK (64-bit ARM phones), which
 can be installed directly or tracked in [Obtainium](https://github.com/ImranR98/Obtainium).
 
 1. Bump `version:` in `app/pubspec.yaml`. The name (`0.2.0`) becomes the tag `v0.2.0`, and the

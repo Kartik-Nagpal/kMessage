@@ -66,9 +66,10 @@ fi
 
 # --- build and check the signature ---------------------------------------------
 say "Building $tag (build $code)"
-# One universal APK (arm64-v8a + x86_64). Don't switch to --split-per-abi
-# later: it changes the version codes, and installs from this APK stop updating.
-(cd "$app" && flutter build apk --release)
+# One APK, 64-bit ARM only (abiFilters in android/app/build.gradle.kts).
+# Don't switch to --split-per-abi later: it changes the version codes, and
+# installs from these APKs stop updating.
+(cd "$app" && flutter build apk --release --target-platform android-arm64)
 apk="$app/build/app/outputs/flutter-apk/app-release.apk"
 
 say "Checking the signature"

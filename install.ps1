@@ -94,15 +94,8 @@ try {
   # --- phones ----------------------------------------------------------------
   if ($doPhones) {
     Say "Building the Android app ($apkMode)"
-    # Only the CPU types of the phones plugged in: a smaller APK and a faster build.
-    $plat = @{ 'arm64-v8a' = 'android-arm64'; 'armeabi-v7a' = 'android-arm'; 'x86_64' = 'android-x64' }
-    $targets = @($serials | ForEach-Object { $plat[(& $adb -s $_ shell getprop ro.product.cpu.abi).Trim()] } |
-        Where-Object { $_ } | Select-Object -Unique)
-    if ($targets) {
-      Run flutter build apk "--$apkMode" --target-platform ($targets -join ',')
-    } else {
-      Run flutter build apk "--$apkMode"
-    }
+    # 64-bit ARM only (see abiFilters in android/app/build.gradle.kts).
+    Run flutter build apk "--$apkMode" --target-platform android-arm64
     $apk = Join-Path $app "build\app\outputs\flutter-apk\app-$apkMode.apk"
     $pkg = (Select-String -Path 'android\app\build.gradle.kts' -Pattern 'applicationId\s*=\s*"(.+)"').Matches[0].Groups[1].Value
     foreach ($s in $serials) {
@@ -110,7 +103,7 @@ try {
       Say "Installing on $model ($s)"
       # --user 0: Samsung's Secure Folder is a second Android user adb can't install into.
       & $adb -s $s install -r --user 0 $apk
-      if ($LASTEXITCODE) { Warn "install failed on $s (a differently-signed copy installed? uninstall it first)"; continue }
+      if ($LASTEXITCODE) { Warn "install failed on $s (a differently-signed copy installed? uninstall it first. Or not a 64-bit ARM phone)"; continue }
       if (-not $NoLaunch) { & $adb -s $s shell monkey -p $pkg -c android.intent.category.LAUNCHER 1 *> $null }
     }
   }

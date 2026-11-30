@@ -29,7 +29,7 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") } // the ABIs libkcore.so is built for
+        ndk { abiFilters += listOf("arm64-v8a") } // 64-bit ARM phones only, the ABI libkcore.so is built for
     }
 
     // Release key: android/key.properties (gitignored) names the keystore
@@ -47,6 +47,12 @@ android {
         }
     }
 
+    // abiFilters alone lets plugins' prebuilt libraries (media_kit's libmpv)
+    // through for every ABI, so drop the other ABIs when packaging.
+    packaging {
+        jniLibs.excludes += listOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**")
+    }
+
     buildTypes {
         release {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
@@ -57,7 +63,7 @@ android {
 // The Go core (core/ffi) as libkcore.so, cross-compiled with the NDK's clang
 // for each ABI and packaged as a JNI library; Dart loads it with dart:ffi
 // exactly as on desktop. Output stays in build/ (never committed).
-val kcoreAbis = mapOf("arm64-v8a" to Pair("arm64", "aarch64-linux-android"), "x86_64" to Pair("amd64", "x86_64-linux-android"))
+val kcoreAbis = mapOf("arm64-v8a" to Pair("arm64", "aarch64-linux-android"))
 val kcoreOut = layout.buildDirectory.dir("kcore-jni")
 val coreDir = rootProject.projectDir.resolve("../../core")
 val goBin = listOf(System.getenv("HOME") + "/.local/go/bin/go").firstOrNull { File(it).exists() } ?: "go"
@@ -65,6 +71,7 @@ val buildKcore = tasks.register("buildKcore") {
     inputs.dir(coreDir).withPropertyName("core")
     outputs.dir(kcoreOut)
     doLast {
+        kcoreOut.get().asFile.deleteRecursively() // no stale ABIs from older builds
         val clangDir = android.ndkDirectory.resolve("toolchains/llvm/prebuilt/linux-x86_64/bin")
         kcoreAbis.forEach { (abi, target) ->
             val out = kcoreOut.get().dir(abi).file("libkcore.so").asFile
