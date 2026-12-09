@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds a release-signed Android APK and publishes it as a GitHub Release
-# (tag v<version> from app/pubspec.yaml), for sideloading or Obtainium.
+# Builds a release-signed Android APK and a Linux x64 tarball and publishes
+# them as a GitHub Release (tag v<version> from app/pubspec.yaml). The APK is
+# for sideloading or Obtainium; the tarball carries its own install.sh.
 #
 #   ./release.sh             build, verify, tag and publish
 #   ./release.sh --dry-run   build and verify only; print what would be published
@@ -18,7 +19,7 @@ dry=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry=1 ;;
-    -h | --help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h | --help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -31,6 +32,7 @@ for d in "$HOME/.local/flutter/bin" "$HOME/.local/go/bin"; do
 done
 command -v flutter >/dev/null || die "flutter not found (PATH or ~/.local/flutter)"
 command -v gh >/dev/null || die "gh (GitHub CLI) not found"
+[[ $(uname -m) == x86_64 ]] || die "the Linux tarball is x86_64: release from an x86_64 machine"
 
 apksigner=""
 for sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/.local/android" "$HOME/Android/Sdk"; do
@@ -78,9 +80,22 @@ grep -q 'CN=Android Debug' <<<"$certs" && die "APK is debug-signed: check app/an
 sha256="$(grep -m1 'certificate SHA-256 digest' <<<"$certs" | awk '{print $NF}')"
 echo "signing certificate SHA-256: $sha256"
 
-out="$app/build/release/kMessage-$name.apk"
-mkdir -p "$(dirname "$out")"
+rel="$app/build/release"
+rm -rf "$rel"
+mkdir -p "$rel"
+out="$rel/kMessage-$name.apk"
 cp "$apk" "$out"
+
+say "Building the Linux app"
+(cd "$app" && flutter build linux --release)
+bundle="$app/build/linux/x64/release/bundle"
+pkg="kMessage-$name-linux-x64"
+mkdir "$rel/$pkg"
+cp -a "$bundle/." "$rel/$pkg/"
+cp "$app/linux/packaging/install.sh" "$rel/$pkg/install.sh"
+tarball="$rel/$pkg.tar.gz"
+tar -C "$rel" --owner=0 --group=0 -czf "$tarball" "$pkg"
+rm -rf "${rel:?}/$pkg"
 
 # --- notes and publish -----------------------------------------------------------
 notes="$(mktemp)"
@@ -90,17 +105,23 @@ trap 'rm -f "$notes"' EXIT
   if [[ -n $prev ]]; then git log --format='- %s' "$prev..HEAD"; else git log --format='- %s' -20; fi
   echo
   echo "## Install"
-  echo "Download \`kMessage-$name.apk\` and open it on your phone, or track this repo in Obtainium."
-  echo
+  echo "**Android** (64-bit ARM): download \`kMessage-$name.apk\` and open it on your phone, or track this repo in Obtainium."
   echo "Signing certificate SHA-256: \`$sha256\`"
+  echo
+  echo "**Linux** (x86_64, glibc 2.38+, e.g. Ubuntu 24.04 or newer): download \`$pkg.tar.gz\`, then"
+  echo '```'
+  echo "tar xzf $pkg.tar.gz && $pkg/install.sh"
+  echo '```'
+  echo "It installs for your user only (no sudo) and tells you if system libraries are missing"
+  echo "(on Ubuntu: \`sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0 libmpv2\`). \`install.sh --uninstall\` removes it."
 } >"$notes"
 
 if ((dry)); then
-  say "Dry run: would publish $tag at ${head:0:7} with $(basename "$out") ($(du -h "$out" | cut -f1))"
+  say "Dry run: would publish $tag at ${head:0:7} with $(basename "$out") ($(du -h "$out" | cut -f1)) and $(basename "$tarball") ($(du -h "$tarball" | cut -f1))"
   cat "$notes"
-  echo; echo "APK: $out"
+  echo; echo "APK: $out"; echo "Linux: $tarball"
   exit 0
 fi
 
 say "Publishing $tag"
-gh release create "$tag" "$out" --target "$head" --title "kMessage $name" --notes-file "$notes"
+gh release create "$tag" "$out" "$tarball" --target "$head" --title "kMessage $name" --notes-file "$notes"

@@ -254,15 +254,27 @@ connection overnight.
 
 ## Releases
 
-Android releases are GitHub Releases with one release-signed APK (64-bit ARM phones), which
-can be installed directly or tracked in [Obtainium](https://github.com/ImranR98/Obtainium).
+Releases are GitHub Releases with two downloads:
+
+- **Android:** one release-signed APK (64-bit ARM phones), which can be installed directly or
+  tracked in [Obtainium](https://github.com/ImranR98/Obtainium).
+- **Linux:** `kMessage-<version>-linux-x64.tar.gz`, the release bundle plus an installer
+  (`app/linux/packaging/install.sh`). `tar xzf` it and run `install.sh` in the extracted folder.
+  It installs for the current user without sudo: the app goes to `~/.local/lib/kmessage`, the
+  `kmessage` command to `~/.local/bin`, and a launcher to the app grid. `install.sh --uninstall`
+  removes all three. Neither touches the pairing in `~/.local/share/kmessage`. The bundle needs
+  x86_64 and glibc 2.38+ (Ubuntu 24.04 or newer), plus GTK 3, WebKitGTK 4.1 and libmpv from the
+  system (Ubuntu: `sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0 libmpv2`). The installer
+  lists any libraries that are missing. Since it's built against this machine's glibc, the
+  tarball won't run on distros older than the one it was built on.
 
 1. Bump `version:` in `app/pubspec.yaml`. The name (`0.2.0`) becomes the tag `v0.2.0`, and the
    build number after `+` must be higher than the last release's, or phones refuse the update.
 2. Commit and push.
 3. Run `./release.sh`. It refuses uncommitted changes, an existing tag, an unpushed HEAD, a build
-   number that didn't go up, or a debug-signed APK. It then builds, verifies the signature, and
-   publishes the release with the commits since the previous tag as notes.
+   number that didn't go up, or a debug-signed APK. It then builds the APK (verifying its
+   signature) and the Linux tarball, and publishes both with the commits since the previous tag
+   as notes. Run it on an x86_64 Linux machine.
    `./release.sh --dry-run` builds and verifies only.
 
 **Signing key**: `app/android/key.properties` (gitignored) points at the keystore, which lives
