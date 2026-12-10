@@ -1,6 +1,9 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/gdkwayland.h>
+#endif
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -15,6 +18,27 @@ G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
+
+#ifdef GDK_WINDOWING_WAYLAND
+static void queue_resize_all(GtkWidget* widget, gpointer) {
+  gtk_widget_queue_resize(widget);
+  if (GTK_IS_CONTAINER(widget)) {
+    gtk_container_forall(GTK_CONTAINER(widget), queue_resize_all, nullptr);
+  }
+}
+
+// Works around a Flutter engine bug on Wayland (issue #1). Hiding the window
+// destroys its wl_surface; showing it makes a new one. FlView's renderer moves
+// its subsurface to the new surface when it is mapped, but GTK maps a window's
+// children before it shows the window itself, so at that point there is no
+// surface yet: the renderer drops its subsurface and the window stays black
+// until the next resize. This runs after the window has been shown, and
+// re-allocates the view at its current size, which makes the renderer pick up
+// the new surface and draw a frame.
+static void window_mapped_cb(GtkWidget* window, FlView* view) {
+  queue_resize_all(GTK_WIDGET(view), nullptr);
+}
+#endif
 
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
@@ -53,6 +77,12 @@ static void my_application_activate(GApplication* application) {
   g_signal_connect_swapped(view, "first-frame", G_CALLBACK(first_frame_cb),
                            self);
   gtk_widget_realize(GTK_WIDGET(view));
+
+#ifdef GDK_WINDOWING_WAYLAND
+  if (GDK_IS_WAYLAND_DISPLAY(gtk_widget_get_display(GTK_WIDGET(window)))) {
+    g_signal_connect_after(window, "map", G_CALLBACK(window_mapped_cb), view);
+  }
+#endif
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
 
