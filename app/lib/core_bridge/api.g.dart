@@ -1321,6 +1321,7 @@ class Participant {
     this.number = '',
     this.isMe = false,
     this.color = '',
+    this.hidden = false,
   });
 
   factory Participant.fromJson(Map<String, dynamic> j) => Participant(
@@ -1330,6 +1331,7 @@ class Participant {
         number: j['number'] as String? ?? '',
         isMe: j['isMe'] as bool? ?? false,
         color: j['color'] as String? ?? '',
+        hidden: j['hidden'] as bool? ?? false,
       );
 
   final String id;
@@ -1344,6 +1346,9 @@ class Participant {
 
   final String color;
 
+  /// not shown as a member (someone who left, a duplicate of me)
+  final bool hidden;
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
@@ -1351,6 +1356,7 @@ class Participant {
         'number': number,
         'isMe': isMe,
         'color': color,
+        'hidden': hidden,
       };
 }
 
@@ -1860,12 +1866,14 @@ class ThreadChangesParams {
     this.convId = '',
     this.sinceRev = 0,
     this.oldestId = '',
+    this.newestId = '',
   });
 
   factory ThreadChangesParams.fromJson(Map<String, dynamic> j) => ThreadChangesParams(
         convId: j['convId'] as String? ?? '',
         sinceRev: (j['sinceRev'] as num?)?.toInt() ?? 0,
         oldestId: j['oldestId'] as String? ?? '',
+        newestId: j['newestId'] as String? ?? '',
       );
 
   final String convId;
@@ -1876,10 +1884,15 @@ class ThreadChangesParams {
   /// ones are left out.
   final String oldestId;
 
+  /// NewestID is set when the caller's window doesn't reach the chat's
+  /// newest message: changes to newer ones are left out too.
+  final String newestId;
+
   Map<String, dynamic> toJson() => {
         'convId': convId,
         'sinceRev': sinceRev,
         'oldestId': oldestId,
+        'newestId': newestId,
       };
 }
 
@@ -1891,6 +1904,7 @@ class ThreadWindow {
     this.pending = const [],
     this.scheduled = const [],
     this.reachedStart = false,
+    this.reachedEnd = false,
     this.loadingOlder = false,
     this.rev = 0,
   });
@@ -1901,6 +1915,7 @@ class ThreadWindow {
         pending: [for (final e in (j['pending'] as List? ?? const [])) Message.fromJson(_map(e))],
         scheduled: [for (final e in (j['scheduled'] as List? ?? const [])) Message.fromJson(_map(e))],
         reachedStart: j['reachedStart'] as bool? ?? false,
+        reachedEnd: j['reachedEnd'] as bool? ?? false,
         loadingOlder: j['loadingOlder'] as bool? ?? false,
         rev: (j['rev'] as num?)?.toInt() ?? 0,
       );
@@ -1919,6 +1934,9 @@ class ThreadWindow {
   /// nothing older exists
   final bool reachedStart;
 
+  /// the window ends at the chat's newest message
+  final bool reachedEnd;
+
   final bool loadingOlder;
 
   final int rev;
@@ -1929,6 +1947,7 @@ class ThreadWindow {
         'pending': pending.map((e) => e.toJson()).toList(),
         'scheduled': scheduled.map((e) => e.toJson()).toList(),
         'reachedStart': reachedStart,
+        'reachedEnd': reachedEnd,
         'loadingOlder': loadingOlder,
         'rev': rev,
       };
@@ -1939,6 +1958,7 @@ class ThreadWindowParams {
     this.convId = '',
     this.around = '',
     this.before = '',
+    this.after = '',
     this.limit = 0,
   });
 
@@ -1946,6 +1966,7 @@ class ThreadWindowParams {
         convId: j['convId'] as String? ?? '',
         around: j['around'] as String? ?? '',
         before: j['before'] as String? ?? '',
+        after: j['after'] as String? ?? '',
         limit: (j['limit'] as num?)?.toInt() ?? 0,
       );
 
@@ -1958,6 +1979,10 @@ class ThreadWindowParams {
   /// Before, if set, asks for messages older than that message (scrolling up).
   final String before;
 
+  /// After, if set, asks for messages newer than that message (scrolling
+  /// down in a window that doesn't reach the newest message).
+  final String after;
+
   /// default 100, at most 200
   final int limit;
 
@@ -1965,6 +1990,7 @@ class ThreadWindowParams {
         'convId': convId,
         'around': around,
         'before': before,
+        'after': after,
         'limit': limit,
       };
 }
@@ -2161,16 +2187,16 @@ class Engine {
   ChatResult chatSync({String convId = ''}) => ChatResult.fromJson(_map(transport.callSync('chat', {'convId': convId})));
 
   /// A stretch of a chat: the newest messages, those around one message, or those before one.
-  Future<ThreadWindow> threadWindow({String convId = '', String around = '', String before = '', int limit = 0}) async => ThreadWindow.fromJson(_map(await transport.call('threadWindow', {'convId': convId, 'around': around, 'before': before, 'limit': limit})));
+  Future<ThreadWindow> threadWindow({String convId = '', String around = '', String before = '', String after = '', int limit = 0}) async => ThreadWindow.fromJson(_map(await transport.call('threadWindow', {'convId': convId, 'around': around, 'before': before, 'after': after, 'limit': limit})));
 
   /// [threadWindow], on the calling thread.
-  ThreadWindow threadWindowSync({String convId = '', String around = '', String before = '', int limit = 0}) => ThreadWindow.fromJson(_map(transport.callSync('threadWindow', {'convId': convId, 'around': around, 'before': before, 'limit': limit})));
+  ThreadWindow threadWindowSync({String convId = '', String around = '', String before = '', String after = '', int limit = 0}) => ThreadWindow.fromJson(_map(transport.callSync('threadWindow', {'convId': convId, 'around': around, 'before': before, 'after': after, 'limit': limit})));
 
   /// What changed in a chat since a revision. Ask when "thread:<id>" is dirty.
-  Future<ThreadChanges> threadChanges({String convId = '', int sinceRev = 0, String oldestId = ''}) async => ThreadChanges.fromJson(_map(await transport.call('threadChanges', {'convId': convId, 'sinceRev': sinceRev, 'oldestId': oldestId})));
+  Future<ThreadChanges> threadChanges({String convId = '', int sinceRev = 0, String oldestId = '', String newestId = ''}) async => ThreadChanges.fromJson(_map(await transport.call('threadChanges', {'convId': convId, 'sinceRev': sinceRev, 'oldestId': oldestId, 'newestId': newestId})));
 
   /// [threadChanges], on the calling thread.
-  ThreadChanges threadChangesSync({String convId = '', int sinceRev = 0, String oldestId = ''}) => ThreadChanges.fromJson(_map(transport.callSync('threadChanges', {'convId': convId, 'sinceRev': sinceRev, 'oldestId': oldestId})));
+  ThreadChanges threadChangesSync({String convId = '', int sinceRev = 0, String oldestId = '', String newestId = ''}) => ThreadChanges.fromJson(_map(transport.callSync('threadChanges', {'convId': convId, 'sinceRev': sinceRev, 'oldestId': oldestId, 'newestId': newestId})));
 
   /// Fetches older messages of a chat from the phone if they aren't here yet; they arrive as a change to the thread.
   Future<void> loadOlder({String convId = ''}) async => await transport.call('loadOlder', {'convId': convId});

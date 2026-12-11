@@ -33,6 +33,8 @@ type Client interface {
 	Unpair(ctx context.Context) error
 
 	ListConversationsPage(ctx context.Context, folder Folder, count int, cursor *Cursor) (*ConversationPage, error)
+	// FetchConversation asks for one chat as it is now. It returns nil (and
+	// no error) when the phone answers that it has no such chat.
 	FetchConversation(ctx context.Context, convID string) (*Conversation, error)
 	FetchMessages(ctx context.Context, convID string, count int, cursor *Cursor) (*MessagePage, error)
 
@@ -68,7 +70,8 @@ func (c *Core) SessionStorage() string { return c.Store.Storage() }
 // SetSessionKey implements Client.
 func (c *Core) SetSessionKey(key []byte) { c.Store.Keys = StaticKey(key) }
 
-// FetchConversation asks the phone for one conversation as it is now.
+// FetchConversation asks the phone for one conversation as it is now (nil
+// if it has none by that id).
 func (c *Core) FetchConversation(ctx context.Context, convID string) (*Conversation, error) {
 	cli, err := c.client()
 	if err != nil {
@@ -77,6 +80,9 @@ func (c *Core) FetchConversation(ctx context.Context, convID string) (*Conversat
 	raw, err := cli.GetConversation(ctx, convID)
 	if err != nil {
 		return nil, err
+	}
+	if raw == nil || conversationID(raw) == "" {
+		return nil, nil
 	}
 	return c.cacheConversation(raw), nil
 }

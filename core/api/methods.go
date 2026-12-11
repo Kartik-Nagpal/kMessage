@@ -62,7 +62,10 @@ type ThreadWindowParams struct {
 	Around string `json:"around"`
 	// Before, if set, asks for messages older than that message (scrolling up).
 	Before string `json:"before"`
-	Limit  int    `json:"limit"` // default 100, at most 200
+	// After, if set, asks for messages newer than that message (scrolling
+	// down in a window that doesn't reach the newest message).
+	After string `json:"after"`
+	Limit int    `json:"limit"` // default 100, at most 200
 }
 
 type ThreadChangesParams struct {
@@ -71,6 +74,9 @@ type ThreadChangesParams struct {
 	// OldestID is the oldest message the caller has loaded; changes to older
 	// ones are left out.
 	OldestID string `json:"oldestId"`
+	// NewestID is set when the caller's window doesn't reach the chat's
+	// newest message: changes to newer ones are left out too.
+	NewestID string `json:"newestId"`
 }
 
 type SearchParams struct {

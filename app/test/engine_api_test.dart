@@ -47,7 +47,7 @@ void main() {
           ],
         });
     final w = await f.engine.threadWindow(convId: 'c1', limit: 50);
-    expect(f.callsTo('threadWindow').single, {'convId': 'c1', 'around': '', 'before': '', 'limit': 50});
+    expect(f.callsTo('threadWindow').single, {'convId': 'c1', 'around': '', 'before': '', 'after': '', 'limit': 50});
     final m = w.messages.first;
     expect(m.at.toUtc(), at);
     expect(m.status, MessageStatus.delivered);

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 
 	"kmessage/core/gm"
@@ -343,4 +344,127 @@ WHERE messages_fts MATCH ? AND coalesce(c.deleted, 0) = 0`
 func (d *DB) SearchIntegrity(ctx context.Context) error {
 	_, err := d.w.ExecContext(ctx, `INSERT INTO messages_fts(messages_fts, rank) VALUES ('integrity-check', 1)`)
 	return err
+}
+
+// ---- paging through a chat ----
+
+// MessagesAfter returns up to limit messages of a chat newer than the given
+// one, oldest first (scrolling down from a search hit).
+func (d *DB) MessagesAfter(ctx context.Context, convID string, afterTs int64, afterID string, limit int) ([]Row, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT `+msgCols+` FROM messages m WHERE m.conv_id = ? AND (m.ts, m.id) > (?, ?)
+ORDER BY m.ts, m.id LIMIT ?`, convID, afterTs, afterID, limit)
+	if err != nil {
+		return nil, err
+	}
+	return d.scanMessages(ctx, rows)
+}
+
+// OldestMessage returns the oldest message stored for a chat, or nil.
+func (d *DB) OldestMessage(ctx context.Context, convID string) (*Row, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT `+msgCols+` FROM messages m WHERE m.conv_id = ? ORDER BY m.ts, m.id LIMIT 1`, convID)
+	if err != nil {
+		return nil, err
+	}
+	out, err := d.scanMessages(ctx, rows)
+	if err != nil || len(out) == 0 {
+		return nil, err
+	}
+	return &out[0], nil
+}
+
+// HasOlder reports whether a chat has a message stored before the given one.
+func (d *DB) HasOlder(ctx context.Context, convID string, ts int64, id string) (has bool, err error) {
+	err = d.r.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages m WHERE m.conv_id = ? AND (m.ts, m.id) < (?, ?))`, convID, ts, id).Scan(&has)
+	return
+}
+
+// HasNewer reports whether a chat has a message stored after the given one.
+func (d *DB) HasNewer(ctx context.Context, convID string, ts int64, id string) (has bool, err error) {
+	err = d.r.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages m WHERE m.conv_id = ? AND (m.ts, m.id) > (?, ?))`, convID, ts, id).Scan(&has)
+	return
+}
+
+// HasMessages reports whether anything is stored for a chat.
+func (d *DB) HasMessages(ctx context.Context, convID string) (has bool, err error) {
+	err = d.r.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE conv_id = ?)`, convID).Scan(&has)
+	return
+}
+
+// AnyKnown reports whether at least one of these messages is already stored.
+func (d *DB) AnyKnown(ctx context.Context, msgs []*gm.Message) (bool, error) {
+	for _, m := range msgs {
+		var has bool
+		if err := d.r.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?)`, m.ID).Scan(&has); err != nil || has {
+			return has, err
+		}
+	}
+	return false, nil
+}
+
+// Micros is a time as the database stores it.
+func Micros(t time.Time) int64 { return micros(t) }
+
+// StoreMessages stores the messages that differ from what is already here
+// and returns those. Fetching a chat's newest messages again (every time it
+// is opened) therefore changes nothing and redraws nothing.
+func (d *DB) StoreMessages(ctx context.Context, rev int64, msgs ...*gm.Message) ([]*gm.Message, error) {
+	var changed []*gm.Message
+	for _, m := range msgs {
+		if m == nil || m.ID == "" {
+			continue
+		}
+		old, err := d.Message(ctx, m.ID)
+		if err != nil {
+			return nil, err
+		}
+		if old == nil || !sameMessage(&old.Message, m) {
+			changed = append(changed, m)
+		}
+	}
+	if len(changed) == 0 {
+		return nil, nil
+	}
+	return changed, d.UpsertMessages(ctx, rev, changed...)
+}
+
+// sameMessage reports whether storing m over old would change nothing.
+func sameMessage(old, m *gm.Message) bool {
+	status, transport := m.Status, m.Transport
+	if status == "" {
+		status = gm.StatusOther
+	}
+	if transport == "" {
+		transport = "unknown"
+	}
+	if old.ConversationID != m.ConversationID || micros(old.Timestamp) != micros(m.Timestamp) || old.SenderID != m.SenderID ||
+		old.SenderName != m.SenderName || old.FromMe != m.FromMe || old.Status != status || old.RawStatus != m.RawStatus ||
+		old.Transport != transport || old.Text != m.Text || old.Subject != m.Subject || old.ReplyToID != m.ReplyToID ||
+		old.E2EE != m.E2EE || (m.TmpID != "" && old.TmpID != m.TmpID) || len(old.Media) != len(m.Media) ||
+		len(old.Reactions) != len(m.Reactions) {
+		return false
+	}
+	for i, r := range m.Reactions {
+		o := old.Reactions[i]
+		if o.Emoji != r.Emoji || strings.Join(o.ParticipantIDs, ",") != strings.Join(r.ParticipantIDs, ",") {
+			return false
+		}
+	}
+	for i, a := range m.Media {
+		o := old.Media[i]
+		if o.Name != a.Name || o.MimeType != a.MimeType || o.Size != a.Size || o.Width != a.Width || o.Height != a.Height ||
+			o.ActionMessageID != a.ActionMessageID {
+			return false
+		}
+		if !hasFull(a) && hasFull(o) && a.ActionMessageID != "" {
+			// A copy without the file: the stored one is kept (see keepFull).
+			if a.ThumbnailID != "" && a.ThumbnailID != o.ThumbnailID {
+				return false
+			}
+			continue
+		}
+		if o.ID != a.ID || string(o.Key) != string(a.Key) || o.ThumbnailID != a.ThumbnailID || string(o.ThumbnailKey) != string(a.ThumbnailKey) {
+			return false
+		}
+	}
+	return true
 }

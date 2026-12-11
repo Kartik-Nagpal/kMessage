@@ -26,6 +26,7 @@ type rig struct {
 	phone *gmfake.Phone
 	q     *api.Queue
 	dir   string
+	guest bool
 }
 
 // start makes an engine on a fake phone and opens it. The caller is inside
@@ -42,7 +43,7 @@ func start(t *testing.T, desktop bool, prepare ...func(*rig)) *rig {
 
 func (r *rig) open(desktop bool) {
 	r.t.Helper()
-	r.e = New(Options{Dir: r.dir, Phone: r.phone, Queue: r.q, Log: zerolog.Nop(), Desktop: desktop})
+	r.e = New(Options{Dir: r.dir, Phone: r.phone, Queue: r.q, Log: zerolog.Nop(), Desktop: desktop, Guest: r.guest})
 	if _, err := r.e.Open(bg, api.OpenParams{}); err != nil {
 		r.t.Fatal(err)
 	}

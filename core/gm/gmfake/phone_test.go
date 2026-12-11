@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -13,15 +14,38 @@ import (
 
 var t0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
-func connected(t *testing.T) (*Phone, *[]gm.Event) {
+// recorder collects what the phone pushes. Pushes can come from the phone's
+// own goroutines (a delayed echo), so it is locked.
+type recorder struct {
+	mu  sync.Mutex
+	got []gm.Event
+}
+
+func (r *recorder) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.got = nil
+}
+
+func (r *recorder) all() []gm.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]gm.Event(nil), r.got...)
+}
+
+func connected(t *testing.T) (*Phone, *recorder) {
 	t.Helper()
 	p := New()
-	var got []gm.Event
-	p.OnEvent(func(e gm.Event) { got = append(got, e) })
+	r := &recorder{}
+	p.OnEvent(func(e gm.Event) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.got = append(r.got, e)
+	})
 	if err := p.Connect(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return p, &got
+	return p, r
 }
 
 func TestHistoryPagesFromNewestToTheStart(t *testing.T) {
@@ -90,17 +114,17 @@ func TestSendIsEchoedLaterWithTheSameTmpID(t *testing.T) {
 		p, got := connected(t)
 		p.AddChat(gm.Conversation{ID: "c"})
 		p.EchoDelay = 2 * time.Second
-		*got = nil
+		got.reset()
 		if _, err := p.SendText(context.Background(), "c", "hello", gm.SendOptions{TmpID: "tmp-1"}); err != nil {
 			t.Fatal(err)
 		}
-		if len(*got) != 0 {
-			t.Fatalf("echo arrived before its delay: %v", *got)
+		if len(got.all()) != 0 {
+			t.Fatalf("echo arrived before its delay: %v", got.all())
 		}
 		time.Sleep(3 * time.Second)
 		synctest.Wait()
-		if len(*got) != 2 || (*got)[0].Message.TmpID != "tmp-1" || (*got)[0].Message.Status != gm.StatusSent || (*got)[1].Conversation.Preview != "hello" {
-			t.Fatalf("got %+v", *got)
+		if len(got.all()) != 2 || got.all()[0].Message.TmpID != "tmp-1" || got.all()[0].Message.Status != gm.StatusSent || got.all()[1].Conversation.Preview != "hello" {
+			t.Fatalf("got %+v", got.all())
 		}
 	})
 }
@@ -109,12 +133,12 @@ func TestALostEchoIsStillOnThePhone(t *testing.T) {
 	p, got := connected(t)
 	p.AddChat(gm.Conversation{ID: "c"})
 	p.EchoDelay = -1
-	*got = nil
+	got.reset()
 	if _, err := p.SendText(context.Background(), "c", "hello", gm.SendOptions{TmpID: "tmp-1"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(*got) != 0 {
-		t.Fatalf("nothing should be pushed: %v", *got)
+	if len(got.all()) != 0 {
+		t.Fatalf("nothing should be pushed: %v", got.all())
 	}
 	page, _ := p.FetchMessages(context.Background(), "c", 10, nil)
 	if len(page.Messages) != 1 || page.Messages[0].TmpID != "tmp-1" {
@@ -160,10 +184,10 @@ func TestASilentPhoneStillAnswers(t *testing.T) {
 	p, got := connected(t)
 	p.AddChat(gm.Conversation{ID: "c"})
 	p.Silent = true
-	*got = nil
+	got.reset()
 	p.Receive(gm.Message{ConversationID: "c", Text: "psst", Timestamp: t0})
-	if len(*got) != 0 {
-		t.Fatalf("a silent phone pushed: %v", *got)
+	if len(got.all()) != 0 {
+		t.Fatalf("a silent phone pushed: %v", got.all())
 	}
 	page, _ := p.FetchMessages(context.Background(), "c", 10, nil)
 	if len(page.Messages) != 1 || !p.Chat("c").Unread {

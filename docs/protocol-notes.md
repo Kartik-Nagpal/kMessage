@@ -254,3 +254,6 @@ reorganised.
 | Newest 100 messages of a 69,934-message chat | under 0.1 ms |
 | Windows (GitHub's Windows runner) | the cross-built core runs and has FTS5; a running `.exe` and a loaded DLL can both be renamed aside and replaced, which the in-place updater relies on (`core/update/swap_windows_test.go`) |
 | CI | every push builds a Linux tarball (20 MB), a debug APK (112 MB) and a Windows zip (35 MB) |
+| Asking for a chat that doesn't exist (`GET_CONVERSATION`, made-up id) | the phone answers success with an empty conversation, not an error (measured). The engine reads that as "the phone has no such chat", which is how a chat deleted on the phone while this device wasn't listening leaves the inbox |
+| The engine's first sync on an empty database (`kcli sync -archive`, through the desktop's sign-in, reads only) | 12 s to connect and read the inbox (150 chats), the archive (253) and spam (196) |
+| `kcli diff` of that against the old app's cache | 402 chats in both agree on folder, unread and name; 2 differ only in their newest message (it arrived after the old app was last open) |

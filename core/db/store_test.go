@@ -41,7 +41,7 @@ func TestConversationRoundTrip(t *testing.T) {
 	c := &gm.Conversation{ID: "c1", Name: "Ada", IsRCS: true, Unread: true, Muted: true, Pinned: true, LastMessageAt: t0,
 		LastMessageID: "m9", Preview: "hi", OutgoingID: "me", AvatarColor: "#fff",
 		Participants: []gm.Participant{{ID: "p1", Name: "Ada", FullName: "Ada L", Number: "+1555", IsVisible: true}, {ID: "me", IsMe: true}}}
-	if err := d.UpsertConversations(ctx, c); err != nil {
+	if err := d.UpsertConversations(ctx, Fresh, c); err != nil {
 		t.Fatal(err)
 	}
 	got, err := d.Conversation(ctx, "c1")
@@ -52,7 +52,7 @@ func TestConversationRoundTrip(t *testing.T) {
 		t.Fatalf("\n got %+v\nwant %+v", got, c)
 	}
 	// A pushed update without participants keeps the list.
-	if err := d.UpsertConversations(ctx, &gm.Conversation{ID: "c1", Name: "Ada B", LastMessageAt: t0}); err != nil {
+	if err := d.UpsertConversations(ctx, Fresh, &gm.Conversation{ID: "c1", Name: "Ada B", LastMessageAt: t0}); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = d.Conversation(ctx, "c1")
@@ -100,7 +100,7 @@ func TestMessagesPageNewestFirstAndReportChanges(t *testing.T) {
 // From search_backfill_test.dart: accents, prefixes, re-upserts and deletions.
 func TestSearch(t *testing.T) {
 	d := open(t)
-	if err := d.UpsertConversations(ctx, &gm.Conversation{ID: "c"}, &gm.Conversation{ID: "gone", Deleted: true}); err != nil {
+	if err := d.UpsertConversations(ctx, Fresh, &gm.Conversation{ID: "c"}, &gm.Conversation{ID: "gone", Deleted: true}); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.UpsertMessages(ctx, 1,

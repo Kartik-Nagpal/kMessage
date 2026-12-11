@@ -91,6 +91,16 @@ func (e *Engine) handle(ev gm.Event) {
 	switch ev.Kind {
 	case gm.EvState:
 		e.onState(ev)
+	case gm.EvConversation:
+		e.onConversation(ev.Conversation)
+	case gm.EvMessage:
+		e.onMessage(ev.Message)
+	case gm.EvTyping:
+		e.onTyping(ev.Typing)
+	case gm.EvSettings:
+		e.onSettings(ev.Settings)
+	case gm.EvThrottle:
+		e.onThrottle(ev.Throttled)
 	}
 }
 
@@ -121,8 +131,15 @@ func (e *Engine) onState(ev gm.Event) {
 }
 
 // onConnected runs when the connection (or this device's place) comes back.
-// Later steps hang the catch-up here.
-func (e *Engine) onConnected(was api.ConnState) {}
+// Whatever was pushed meanwhile may have been missed, so ask.
+func (e *Engine) onConnected(was api.ConnState) {
+	e.signalWants()
+	e.goSafely(func() {
+		if err := e.catchUp(e.ctx); err != nil {
+			e.log.Warn().Err(err).Msg("catching up after connecting failed")
+		}
+	})
+}
 
 // onSignedOut: Google no longer accepts the sign-in. Said once (also across
 // restarts, through a marker file the Android side reads too); everything
@@ -222,6 +239,9 @@ func (e *Engine) ensureActive(ctx context.Context, timeout time.Duration) bool {
 	if !inactive {
 		return true
 	}
+	if e.guest {
+		return false
+	}
 	e.goSafely(func() { _ = e.reclaim(e.ctx) })
 	return e.waitFor(ctx, timeout, func(c api.ConnState) bool { return c != api.ConnInactive })
 }
@@ -302,7 +322,3 @@ func (e *Engine) wake(ctx context.Context, p api.WakeParams) (api.WakeResult, er
 	}
 	return api.WakeResult{CaughtUp: true, EffectSeq: e.q.LastEffect()}, nil
 }
-
-// catchUp fetches what arrived while this device wasn't listening and
-// produces the notifications for it. (Filled in with the chat lists.)
-func (e *Engine) catchUp(ctx context.Context) error { return nil }

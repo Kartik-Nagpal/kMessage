@@ -29,9 +29,23 @@ func fromMicros(us int64) time.Time {
 	return time.UnixMicro(us).UTC()
 }
 
-// UpsertConversations stores chats as the phone reports them. A change made
-// on this device that the phone now agrees with stops being "pending".
-func (d *DB) UpsertConversations(ctx context.Context, convs ...*gm.Conversation) error {
+// Fresh is the asOf of a report that nothing can be newer than.
+const Fresh = int64(1<<63 - 1)
+
+// keepSent is the new value of a flag when the phone reports a chat: what
+// the phone says, unless the report was asked for (asOf, parameter 19)
+// before the phone carried out a change to that flag made here. Then the
+// changed value stands: the report is older than the change.
+func keepSent(col string) string {
+	return `coalesce((SELECT want_` + col + ` FROM conv_local WHERE conv_id = excluded.id AND want_sent = 1 AND want_since > ?19), excluded.` + col + `)`
+}
+
+// UpsertConversations stores chats as the phone reports them. asOf says
+// when the report was asked for, on the same counter WantApplied uses: a
+// list takes a second or more to come back, and one asked for before a
+// change made here must not undo it, however late it arrives. A report
+// asked for after the change is the phone's word.
+func (d *DB) UpsertConversations(ctx context.Context, asOf int64, convs ...*gm.Conversation) error {
 	if len(convs) == 0 {
 		return nil
 	}
@@ -39,10 +53,11 @@ func (d *DB) UpsertConversations(ctx context.Context, convs ...*gm.Conversation)
 		up, err := t.PrepareContext(ctx, `
 INSERT INTO conversations (id, name, is_group, is_rcs, unread, muted, google_pinned, archived, blocked, deleted,
   read_only, last_ts, last_msg_id, preview, preview_from_me, outgoing_id, avatar_color, group_avatar_url)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
 ON CONFLICT(id) DO UPDATE SET name=excluded.name, is_group=excluded.is_group, is_rcs=excluded.is_rcs,
-  unread=excluded.unread, muted=excluded.muted, google_pinned=excluded.google_pinned, archived=excluded.archived,
-  blocked=excluded.blocked, deleted=excluded.deleted, read_only=excluded.read_only, last_ts=excluded.last_ts,
+  unread=`+keepSent("unread")+`, muted=`+keepSent("muted")+`, google_pinned=excluded.google_pinned,
+  archived=`+keepSent("archived")+`, blocked=`+keepSent("blocked")+`, deleted=`+keepSent("deleted")+`,
+  read_only=excluded.read_only, last_ts=excluded.last_ts,
   last_msg_id=excluded.last_msg_id, preview=excluded.preview, preview_from_me=excluded.preview_from_me,
   outgoing_id=excluded.outgoing_id, avatar_color=excluded.avatar_color, group_avatar_url=excluded.group_avatar_url`)
 		if err != nil {
@@ -55,7 +70,7 @@ ON CONFLICT(id) DO UPDATE SET name=excluded.name, is_group=excluded.is_group, is
 			}
 			if _, err := up.ExecContext(ctx, c.ID, c.Name, b2i(c.IsGroup), b2i(c.IsRCS), b2i(c.Unread), b2i(c.Muted),
 				b2i(c.Pinned), b2i(c.Archived), b2i(c.Blocked), b2i(c.Deleted), b2i(c.ReadOnly), micros(c.LastMessageAt),
-				c.LastMessageID, c.Preview, b2i(c.PreviewFromMe), c.OutgoingID, c.AvatarColor, c.GroupAvatarURL); err != nil {
+				c.LastMessageID, c.Preview, b2i(c.PreviewFromMe), c.OutgoingID, c.AvatarColor, c.GroupAvatarURL, asOf); err != nil {
 				return err
 			}
 			// A pushed update can come without the participant list; keep the one we have.
@@ -63,17 +78,6 @@ ON CONFLICT(id) DO UPDATE SET name=excluded.name, is_group=excluded.is_group, is
 				if err := putParticipants(ctx, t, c.ID, c.Participants, nil); err != nil {
 					return err
 				}
-			}
-			if _, err := t.ExecContext(ctx, `
-UPDATE conv_local SET
-  want_muted    = CASE WHEN want_sent = 1 AND want_muted    = ? THEN NULL ELSE want_muted END,
-  want_unread   = CASE WHEN want_sent = 1 AND want_unread   = ? THEN NULL ELSE want_unread END,
-  want_archived = CASE WHEN want_sent = 1 AND want_archived = ? THEN NULL ELSE want_archived END,
-  want_blocked  = CASE WHEN want_sent = 1 AND want_blocked  = ? THEN NULL ELSE want_blocked END,
-  want_deleted  = CASE WHEN want_sent = 1 AND want_deleted  = ? THEN NULL ELSE want_deleted END
-WHERE conv_id = ? AND want_since != 0`,
-				b2i(c.Muted), b2i(c.Unread), b2i(c.Archived), b2i(c.Blocked), b2i(c.Deleted), c.ID); err != nil {
-				return err
 			}
 		}
 		return nil

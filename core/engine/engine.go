@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -40,6 +41,13 @@ type Options struct {
 	// Desktop: a computer (true) or a phone (false). They follow different
 	// rules for taking the phone's attention back (see policy.go).
 	Desktop bool
+	// Offline: never connect. Only what is stored can be read.
+	Offline bool
+	// Guest: this engine is a visitor on another device's sign-in (the dev
+	// tool beside the running app). It reads from the phone and stores what
+	// it reads, and does nothing else there: it never takes the phone's
+	// attention, marks nothing read and sends no changes.
+	Guest bool
 }
 
 // Engine is one running kMessage on one data folder.
@@ -49,6 +57,8 @@ type Engine struct {
 	q       *api.Queue
 	log     zerolog.Logger
 	desktop bool
+	offline bool
+	guest   bool
 	policy  *slotPolicy
 
 	ctx    context.Context
@@ -67,16 +77,42 @@ type Engine struct {
 	reclaiming  chan struct{} // non-nil while a reclaim request is out
 	inbox       []gm.Event    // pushed events waiting for the loop
 	inboxSignal chan struct{}
+
+	flights      map[string]*flight   // requests in progress that callers share
+	leftChecked  map[string]bool      // chats already looked for after going missing from the inbox list
+	typing       map[string]time.Time // chat -> when its typing indicator runs out
+	loadingOlder map[string]bool
+	startReached map[string]bool // chats whose first message the phone has shown us this run
+	report       map[string]bool // chats being blocked with "report spam"
+	phoneRCS     *api.PhoneSettings
+	unread       int   // last unread count told to the app
+	committed    int64 // highest revision whose messages are in the database
+	wantSeq      int64
+	clock        atomic.Int64 // orders "a report was asked for" against "the phone made a change": see tick
+	throttled    bool
+	mark         time.Time // the notification mark (see notifyMark)
+
+	// writeMu makes "take the next revision, write the rows" one step, so a
+	// reader that has seen revision N has seen every row stamped up to N.
+	writeMu    sync.Mutex
+	wantSignal chan struct{}
 }
 
 // New makes an Engine. Nothing happens until Open.
 func New(o Options) *Engine {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{
-		dir: o.Dir, phone: o.Phone, q: o.Queue, log: o.Log, desktop: o.Desktop,
+		dir: o.Dir, phone: o.Phone, q: o.Queue, log: o.Log, desktop: o.Desktop, offline: o.Offline, guest: o.Guest,
 		ctx: ctx, cancel: cancel, conn: api.ConnDisconnected, inboxSignal: make(chan struct{}, 1),
+		flights: map[string]*flight{}, leftChecked: map[string]bool{}, typing: map[string]time.Time{},
+		loadingOlder: map[string]bool{}, startReached: map[string]bool{}, report: map[string]bool{},
+		wantSignal: make(chan struct{}, 1),
 	}
-	e.policy = newSlotPolicy(o.Desktop, func() { e.goSafely(func() { _ = e.reclaim(e.ctx) }) })
+	e.policy = newSlotPolicy(o.Desktop, func() {
+		if !e.guest {
+			e.goSafely(func() { _ = e.reclaim(e.ctx) })
+		}
+	})
 	// On a phone "on screen" is reported by the app; a computer counts as
 	// present until told otherwise.
 	e.policy.foreground = o.Desktop
@@ -141,9 +177,18 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 	if err != nil {
 		return api.Status{}, err
 	}
-	if max, err := d.MaxRev(ctx); err == nil {
-		e.q.SetRev(max)
+	max, err := d.MaxRev(ctx)
+	if err != nil {
+		d.Close()
+		return api.Status{}, err
 	}
+	e.q.SetRev(max)
+	// Changes the phone was asked for in an earlier run have had their answer.
+	if err := d.DropSentWants(ctx); err != nil {
+		d.Close()
+		return api.Status{}, err
+	}
+	unread, _ := d.UnreadCount(ctx)
 	if p.SessionKey != "" {
 		key, err := base64.StdEncoding.DecodeString(p.SessionKey)
 		if err != nil || len(key) != 32 {
@@ -154,13 +199,16 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 	}
 	e.mu.Lock()
 	e.db = d
+	e.committed, e.unread = max, unread
+	e.phoneRCS = loadPhoneRCS(ctx, d)
 	_, err = os.Stat(e.signedOutMarker())
 	e.signedOut = err == nil
 	e.mu.Unlock()
 
 	e.phone.OnEvent(e.onPush)
 	e.goSafely(e.loop)
-	if e.phone.HasSession() {
+	e.goSafely(e.wantLoop)
+	if e.phone.HasSession() && !e.offline {
 		e.goSafely(func() { e.connect() })
 	}
 	e.q.MarkDirty("status", "chats")
@@ -216,6 +264,8 @@ func (e *Engine) Status() api.Status {
 		Open:           e.db != nil,
 		Import:         e.imp,
 		History:        api.HistoryProgress{Phase: api.HistoryIdle},
+		Phone:          e.phoneRCS,
+		UnreadChats:    e.unread,
 		Held:           []api.Message{},
 		Rev:            e.q.Rev(),
 	}
@@ -231,6 +281,80 @@ func (e *Engine) Register(s *api.Server) {
 	api.Handle(s, "setPresence", e.setPresence)
 	api.Handle(s, "userActivity", func(context.Context, api.None) (api.None, error) { e.policy.touch(); return api.None{}, nil })
 	api.Handle(s, "wake", e.wake)
+
+	api.Handle(s, "chatList", e.chatList)
+	api.Handle(s, "chat", e.chat)
+	api.Handle(s, "refreshFolder", e.refreshFolderCall)
+	api.Handle(s, "setPinned", e.setPinned)
+	api.Handle(s, "movePin", e.movePin)
+	api.Handle(s, "setRead", e.setRead)
+	api.Handle(s, "setMuted", e.setMuted)
+	api.Handle(s, "setArchived", e.setArchived)
+	api.Handle(s, "setBlocked", e.setBlocked)
+	api.Handle(s, "deleteChat", e.deleteChat)
+	api.Handle(s, "renameGroup", e.renameGroup)
+
+	api.Handle(s, "threadWindow", e.threadWindow)
+	api.Handle(s, "threadChanges", e.threadChanges)
+	api.Handle(s, "loadOlder", e.loadOlder)
+}
+
+// flight is a request in progress that later callers wait for instead of
+// making their own.
+type flight struct {
+	done chan struct{}
+	err  error
+}
+
+// once runs fn, unless a call with the same key is already running: then it
+// waits for that one and returns its result.
+func (e *Engine) once(key string, fn func() error) error {
+	e.mu.Lock()
+	if f := e.flights[key]; f != nil {
+		e.mu.Unlock()
+		<-f.done
+		return f.err
+	}
+	f := &flight{done: make(chan struct{})}
+	e.flights[key] = f
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		delete(e.flights, key)
+		e.mu.Unlock()
+		close(f.done)
+	}()
+	f.err = fn()
+	return f.err
+}
+
+// tick is a moment on the engine's own clock. A report from the phone is
+// stamped with the tick at which it was asked for; a change the phone has
+// carried out with the tick at which that was known. A report older than a
+// change can then be told from one that is newer, whatever order they
+// arrive in.
+func (e *Engine) tick() int64 { return e.clock.Add(1) }
+
+func (e *Engine) inFlight(key string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.flights[key] != nil
+}
+
+// req is the time one request to the phone may take.
+func (e *Engine) req() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(e.ctx, 60*time.Second)
+}
+
+func (e *Engine) connected() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.conn == api.ConnConnected
+}
+
+// fail tells the user that something they asked for didn't happen.
+func (e *Engine) fail(text string) {
+	e.q.Effect(api.Effect{Type: api.EffectError, Text: text})
 }
 
 func (e *Engine) setPresence(_ context.Context, p api.PresenceParams) (api.None, error) {
@@ -241,5 +365,18 @@ func (e *Engine) setPresence(_ context.Context, p api.PresenceParams) (api.None,
 	if was.Foreground != p.Foreground {
 		e.policy.setForeground(p.Foreground)
 	}
+	// A chat came on screen (opened, or the app came back to it): bring it
+	// up to date and mark it read.
+	if p.Foreground && p.VisibleConvID != "" && (!was.Foreground || was.VisibleConvID != p.VisibleConvID) {
+		e.goSafely(func() { e.chatShown(p.VisibleConvID) })
+	}
 	return api.None{}, nil
+}
+
+// Idle reports whether no request to the phone is in progress (for tools
+// that want to wait until the engine has caught up).
+func (e *Engine) Idle() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.flights) == 0
 }

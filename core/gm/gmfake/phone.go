@@ -58,6 +58,11 @@ type Phone struct {
 	// Silent stops the phone pushing anything by itself (this device isn't
 	// the active one): requests are still answered.
 	Silent bool
+	// ListDelay is how long a chat list takes to come back. The list is as
+	// the phone had it when asked, so a change made meanwhile isn't in it.
+	ListDelay time.Duration
+	// FetchDelay is how long a page of messages takes to come back.
+	FetchDelay time.Duration
 	// Contacts and TopContacts are what the contact lists return.
 	Contacts, TopContacts []gm.Contact
 	// Thumbs maps participant id to picture bytes.
@@ -213,6 +218,15 @@ func (p *Phone) ResetCalls() {
 	p.calls = nil
 }
 
+// Remove takes a chat off the phone without announcing it (deleted in
+// Google Messages while this device wasn't listening).
+func (p *Phone) Remove(convID string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.convs, convID)
+	delete(p.msgs, convID)
+}
+
 // Chat returns a copy of a chat as the phone has it (nil if it has none).
 func (p *Phone) Chat(id string) *gm.Conversation {
 	p.mu.Lock()
@@ -359,6 +373,8 @@ func (p *Phone) ListConversationsPage(_ context.Context, folder gm.Folder, count
 		return nil, err
 	}
 	p.mu.Lock()
+	delay := p.ListDelay
+	defer func() { time.Sleep(delay) }()
 	defer p.mu.Unlock()
 	var all []*gm.Conversation
 	for id, c := range p.convs {
@@ -400,10 +416,7 @@ func (p *Phone) FetchConversation(_ context.Context, convID string) (*gm.Convers
 	if err := p.begin("FetchConversation", convID); err != nil {
 		return nil, err
 	}
-	if c := p.Chat(convID); c != nil {
-		return c, nil
-	}
-	return nil, errors.New("conversation not found")
+	return p.Chat(convID), nil
 }
 
 func (p *Phone) FetchMessages(_ context.Context, convID string, count int, cursor *gm.Cursor) (*gm.MessagePage, error) {
@@ -411,6 +424,8 @@ func (p *Phone) FetchMessages(_ context.Context, convID string, count int, curso
 		return nil, err
 	}
 	p.mu.Lock()
+	delay := p.FetchDelay
+	defer func() { time.Sleep(delay) }()
 	defer p.mu.Unlock()
 	all := p.msgs[convID]
 	start := 0

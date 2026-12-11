@@ -51,6 +51,9 @@ commands:
   status                       show session info and connection state
   dbcheck                      check the SQLite built into this binary (no phone needed)
   import                       move the old app's cache.db in -data into the new database (no phone needed)
+  sync [-archive] [-tail]      run the engine against the phone until it has caught up (reads only; see -session)
+  chats [-folder F] [-show]    what the engine has stored (no phone needed)
+  diff OLD_CACHE.DB            compare what the engine has stored with the old app's cache (no phone needed)
   list [-n N] [-folder F]      list conversations (F = inbox|archive|spam)
   history CONV [-n N]          show recent messages in a conversation
   tail [-log FILE]             connect and stream live events (use for session soak tests)
@@ -94,6 +97,13 @@ func main() {
 	core := kcore.New(*dataDir, log)
 	core.Store.Keys = kcore.OSKeySource(*dataDir) // as the app does: see SessionStore
 	core.AutoReclaim = true                       // nothing else decides for a CLI; see Core.AutoReclaim
+	if *sessionDir != "" {
+		// A visitor on another kMessage's sign-in: read it, never write it,
+		// and never take the phone's attention from the devices in use.
+		core = kcore.New(*sessionDir, log)
+		core.Store.Keys = kcore.OSKeySource(*sessionDir)
+		core.Store.ReadOnly = true
+	}
 	cmd, args := flag.Arg(0), flag.Args()[1:]
 	switch cmd {
 	case "import":
@@ -124,6 +134,12 @@ func main() {
 		if err == nil {
 			fmt.Printf("SQLite %s with full-text search: ok\n", v)
 		}
+	case "sync":
+		err = cmdSync(ctx, log, args)
+	case "chats":
+		err = cmdChats(ctx, log, args)
+	case "diff":
+		err = cmdDiff(ctx, log, args)
 	case "pair":
 		err = cmdPair(ctx, core, args)
 	case "status":

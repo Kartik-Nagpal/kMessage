@@ -106,6 +106,7 @@ type Participant struct {
 	Number   string `json:"number"`
 	IsMe     bool   `json:"isMe"`
 	Color    string `json:"color"`
+	Hidden   bool   `json:"hidden"` // not shown as a member (someone who left, a duplicate of me)
 }
 
 // Chat is one row of a chat list, with everything the row shows.
@@ -191,6 +192,7 @@ type ThreadWindow struct {
 	Pending      []Message `json:"pending"`      // waiting or failed here, oldest first (drawn below Messages)
 	Scheduled    []Message `json:"scheduled"`    // scheduled for later, soonest first
 	ReachedStart bool      `json:"reachedStart"` // nothing older exists
+	ReachedEnd   bool      `json:"reachedEnd"`   // the window ends at the chat's newest message
 	LoadingOlder bool      `json:"loadingOlder"`
 	Rev          int64     `json:"rev"`
 }

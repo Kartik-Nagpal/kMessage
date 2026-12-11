@@ -55,6 +55,9 @@ type SessionStore struct {
 	Path string
 	// Keys supplies the encryption key; nil stores the session in the clear.
 	Keys KeySource
+	// ReadOnly: the sign-in belongs to another running kMessage. It is read
+	// and never written or deleted.
+	ReadOnly bool
 
 	mu  sync.Mutex
 	key []byte // from Keys, once it has answered (the session is saved often)
@@ -181,6 +184,9 @@ func (s *SessionStore) Load() (*libgm.AuthData, error) {
 }
 
 func (s *SessionStore) Save(ad *libgm.AuthData) error {
+	if s.ReadOnly {
+		return nil
+	}
 	data, err := json.Marshal(ad)
 	if err != nil {
 		return err
@@ -246,6 +252,9 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 }
 
 func (s *SessionStore) Delete() error {
+	if s.ReadOnly {
+		return nil
+	}
 	err := os.Remove(s.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
