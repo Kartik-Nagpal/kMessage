@@ -823,13 +823,33 @@ class AppState extends ChangeNotifier {
         if (folder != SidebarFolder.inbox) 'list:archive',
         if (folder == SidebarFolder.spam) 'list:spam',
         if (selectedId != null) 'chat:$selectedId',
+        if (detailsOpen) 'details:$selectedId',
         if (composing) 'compose',
       ];
 
-  /// One step back on the phone layout: compose → chat → folder → inbox.
+  /// The open chat's details page (people, settings, photos, files, links)
+  /// is showing: over the chat on a phone, in its place on desktop.
+  bool get detailsOpen => selectedId != null && _detailsId == selectedId && !composing;
+  String? _detailsId;
+
+  void openDetails(String convId) {
+    if (selectedId != convId) return;
+    _detailsId = convId;
+    notifyListeners();
+  }
+
+  void closeDetails() {
+    if (_detailsId == null) return;
+    _detailsId = null;
+    notifyListeners();
+  }
+
+  /// One step back on the phone layout: compose → details → chat → folder → inbox.
   void goBack() {
     if (composing) {
       setComposing(false);
+    } else if (detailsOpen) {
+      closeDetails();
     } else if (selectedId != null) {
       selectedId = null;
       notifyListeners();
@@ -1080,6 +1100,7 @@ class AppState extends ChangeNotifier {
   Future<void> select(String convId) async {
     selectedId = convId;
     composing = false;
+    _detailsId = null;
     dismissNotification(convId);
     if (_localUnread.remove(convId)) _saveList('local_unread', _localUnread);
     final draft = _replyTo[convId];

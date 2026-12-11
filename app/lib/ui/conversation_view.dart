@@ -316,13 +316,16 @@ class _Header extends StatelessWidget {
   Widget build(BuildContext context) {
     // Same background as the thread below (a different shade read as a
     // discoloured band); the hairline separator under it marks the edge.
-    // Clicking the name opens the chat menu (rename, block, …), like iMessage's "Name ›".
+    // Clicking the name opens the chat's details page (people, settings,
+    // photos, files, links), like iMessage's "Name ›"; right-click or
+    // long-press gives the quick menu.
     void menu(Offset at) => showContextMenu(context, position: at, items: conversationMenu(context, conv));
     final header = GestureDetector(
         key: const ValueKey('conv-header'),
         behavior: HitTestBehavior.opaque,
-        onTapUp: (d) => menu(d.globalPosition),
+        onTap: () => AppScope.read(context).openDetails(conv.id),
         onSecondaryTapUp: (d) => menu(d.globalPosition),
+        onLongPressStart: (d) => menu(d.globalPosition),
         child: Column(
           children: [
             Avatar(name: conv.name, isGroup: conv.isGroup, size: 46, photoKey: conv.photoKey, color: conv.avatarColor),
@@ -827,7 +830,7 @@ class _MediaImage extends StatelessWidget {
                       child: placeholder,
                     )
                   : GestureDetector(
-                      onTap: () => _openViewer(context, path),
+                      onTap: () => openImageViewer(context, path),
                       child: Image.file(File(path), fit: BoxFit.cover, cacheWidth: 520),
                     ),
             ),
@@ -837,19 +840,21 @@ class _MediaImage extends StatelessWidget {
     );
   }
 
-  void _openViewer(BuildContext context, String path) {
-    Navigator.of(context).push(PageRouteBuilder<void>(
-      opaque: false,
-      barrierDismissible: true,
-      pageBuilder: (ctx, _, _) => GestureDetector(
-        onTap: () => Navigator.pop(ctx),
-        child: Container(
-          color: const Color(0xEE000000),
-          child: InteractiveViewer(child: Center(child: Image.file(File(path)))),
-        ),
+}
+
+/// A picture full screen (pinch or scroll to zoom, tap to close).
+void openImageViewer(BuildContext context, String path) {
+  Navigator.of(context).push(PageRouteBuilder<void>(
+    opaque: false,
+    barrierDismissible: true,
+    pageBuilder: (ctx, _, _) => GestureDetector(
+      onTap: () => Navigator.pop(ctx),
+      child: Container(
+        color: const Color(0xEE000000),
+        child: InteractiveViewer(child: Center(child: Image.file(File(path)))),
       ),
-    ));
-  }
+    ),
+  ));
 }
 
 /// A video in a bubble: its thumbnail with a play button. Tapping downloads

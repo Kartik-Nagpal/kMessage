@@ -16,6 +16,7 @@ import 'services/single_instance.dart';
 import 'state/app_state.dart';
 import 'state/settings.dart';
 import 'ui/app_scope.dart';
+import 'ui/chat_details.dart';
 import 'ui/chat_list.dart';
 import 'ui/compose_view.dart';
 import 'ui/conn_banner.dart';
@@ -252,6 +253,8 @@ class PhoneView extends StatelessWidget {
           final Widget page;
           if (id == 'compose') {
             page = const ComposeView();
+          } else if (id.startsWith('details:')) {
+            page = ChatDetails(convId: id.substring(8), onBack: s.goBack);
           } else if (id.startsWith('chat:')) {
             page = ConversationView(convId: id.substring(5), onBack: s.goBack);
           } else {
@@ -313,7 +316,9 @@ class _SplitView extends StatelessWidget {
               ? const ComposeView()
               : selected == null
                   ? Center(child: Text('Select a conversation', style: KText.secondary(context, size: 15)))
-                  : ConversationView(key: ValueKey(selected), convId: selected),
+                  : s.detailsOpen
+                      ? ChatDetails(key: ValueKey('details:$selected'), convId: selected, onBack: s.closeDetails)
+                      : ConversationView(key: ValueKey(selected), convId: selected),
         ),
       ],
     );

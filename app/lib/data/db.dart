@@ -199,6 +199,24 @@ class LocalDb {
     }
   }
 
+  /// Cached messages in a chat that carry attachments, newest first (the
+  /// chat details page). The LIKE narrows the scan before JSON is parsed.
+  List<Message> mediaMessages(String convId, {int limit = 500, int offset = 0}) => _msgs(
+      'SELECT json FROM messages WHERE conv_id = ? AND json LIKE \'%"media":[{%\' '
+      "AND coalesce(json_extract(json, '\$.status'), '') NOT IN ('tombstone', 'deleted') "
+      'ORDER BY ts DESC LIMIT ? OFFSET ?',
+      [convId, limit, offset]);
+
+  /// Cached messages in a chat whose text may hold a link or an email
+  /// address (a dot or an @ between non-spaces), newest first. The caller
+  /// runs the real link finder over them.
+  List<Message> maybeLinkMessages(String convId, {int limit = 20000}) => _msgs(
+      "SELECT json FROM messages WHERE conv_id = ? AND (json_extract(json, '\$.text') GLOB '*[^ ].[^ ]*' "
+      "OR json_extract(json, '\$.text') GLOB '*[^ ]@[^ ]*') "
+      "AND coalesce(json_extract(json, '\$.status'), '') NOT IN ('tombstone', 'deleted') "
+      'ORDER BY ts DESC LIMIT ?',
+      [convId, limit]);
+
   /// Every cached message in a chat at or newer than [ts] (µs), newest first.
   List<Message> messagesSince(String convId, int ts) => _msgs(
       'SELECT json FROM messages WHERE conv_id = ? AND ts >= ? ORDER BY ts DESC', [convId, ts]);

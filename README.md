@@ -169,8 +169,15 @@ Edit or Delete. The protocol can't schedule, so kMessage sends it itself while r
 connected. Anything more than 10 minutes overdue (kMessage was closed or offline) is never sent
 silently: a banner asks you to **Send Now** or **Discard**.
 
-**Chat menu & rename**: click the name at the top of a conversation for the chat menu (same as
-right-clicking the row). RCS groups get **Rename Group…**.
+**Chat details**: click the name at the top of a conversation. The page (it slides in on the
+phone layout and replaces the chat on desktop; `‹` or back returns) shows who is in the chat with
+their numbers (click a person to open your chat with them), switches for **Hide Alerts** and
+**Pin**, **Rename Group…** (RCS groups), Archive, Block and Delete, and three lists of everything
+shared in the chat: **Photos & Videos**, **Files** and **Links**. Click an item to open it;
+right-click or long-press → **Show in Chat** jumps to its message. The lists are built from the
+messages already downloaded to this device, so for a chat whose history isn't complete yet
+(Settings → Search) they say so and fill in as the download goes. Right-click or long-press the
+name for the quick menu (same as right-clicking the chat's row).
 
 **Block / Spam**: right-click a chat → **Block…** (optionally "Block and Report Spam"); the chat
 moves to **Spam & Blocked**, reached from the top of the Archived view, where right-click or
