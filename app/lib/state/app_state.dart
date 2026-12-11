@@ -49,7 +49,7 @@ class Thread {
 
   void upsert(Message m) {
     // Replace an optimistic bubble once the phone echoes the real message.
-    if (m.tmpId.isNotEmpty) messages.removeWhere((x) => x.isPending && x.tmpId == m.tmpId);
+    if (m.tmpId.isNotEmpty) messages.removeWhere((x) => x.isLocal && x.tmpId == m.tmpId);
     final i = messages.indexWhere((x) => x.id == m.id);
     if (i >= 0) {
       messages[i] = Message.keepMedia(m, messages[i]);
@@ -279,7 +279,7 @@ class AppState extends ChangeNotifier {
     dismissNotification(id);
     if (_localUnread.remove(id)) _saveList('local_unread', _localUnread);
     final t = _threads[id];
-    final latest = t?.messages.where((m) => !m.isPending).firstOrNull;
+    final latest = t?.messages.where((m) => !m.isLocal).firstOrNull;
     final msgId = latest?.id ?? c.lastMessageId;
     if (msgId.isNotEmpty) {
       core.call('markRead', {'convId': id, 'msgId': msgId}).catchError((Object e) {
@@ -372,7 +372,7 @@ class AppState extends ChangeNotifier {
   /// even for an SMS message inside an RCS chat.
   bool canReply(Message m) {
     final c = _convs[m.conversationId];
-    return c != null && c.isRcs && !m.isSms && !m.isPending && !m.isDeleted && !m.isTombstone;
+    return c != null && c.isRcs && !m.isSms && !m.isLocal && !m.isPending && !m.isDeleted && !m.isTombstone;
   }
 
   void setReplyTo(String convId, Message? m) {
@@ -441,42 +441,82 @@ class AppState extends ChangeNotifier {
   /// right away and is replaced when the phone echoes the real message.
   Future<bool> sendFile(String convId, String path) => _sendFile(convId, _pendingFile(convId, path));
 
-  Message _pendingFile(String convId, String path) {
+  Message _pendingFile(String convId, String path, {String replyToId = ''}) {
     final t = _threadFor(convId);
-    final localId = 'local-${DateTime.now().microsecondsSinceEpoch}-${t.messages.length}';
-    final m = Message.pending(tmpId: localId, convId: convId, text: '', media: [Media.local(localId, path)]);
+    final tmpId = newTmpId();
+    final m = Message.pending(
+        tmpId: tmpId, convId: convId, text: '', media: [Media.local(tmpId, path)], replyToId: replyToId);
     t.upsert(m);
     notifyListeners();
     return m;
   }
 
-  Future<bool> _sendFile(String convId, Message pending) async {
-    final t = _threadFor(convId);
-    final path = pending.media.single.localPath;
+  Future<bool> _sendFile(String convId, Message pending) => _deliver(pending);
+
+  /// tmpIds of failed sends saved in the outbox table.
+  late final Set<String> _outbox = {for (final m in db.outbox()) m.tmpId};
+
+  /// Hands a "Sending…" bubble to the phone. The bubble already carries the
+  /// tmpId the phone will echo, so the echo replaces it whenever it arrives
+  /// (before or after this call returns). On failure the bubble turns "Not
+  /// Delivered" and is kept (also across restarts) for Try Again.
+  Future<bool> _deliver(Message pending) async {
+    final convId = pending.conversationId;
+    final file = pending.media.firstOrNull?.localPath ?? '';
     try {
-      final res = await core.call('sendFile', {
+      if (!await ensureActive()) throw KcoreException('send', 'kMessage is active on another device');
+      await core.call(file.isEmpty ? 'sendText' : 'sendFile', {
         'convId': convId,
-        'path': path,
-        'replyToId': _replyTo.remove(convId)?.id ?? '',
-      }) as Map<String, dynamic>?;
-      final tmpId = res?['tmpId'] as String? ?? '';
-      final i = t.messages.indexWhere((m) => m.id == pending.id);
-      if (i >= 0) {
-        if (tmpId.isNotEmpty && t.messages.any((m) => !m.isPending && m.tmpId == tmpId)) {
-          t.messages.removeAt(i); // the phone's echo beat the reply
-        } else {
-          t.messages[i] = Message({...pending.json, 'tmpId': tmpId.isEmpty ? pending.tmpId : tmpId});
-        }
-      }
-      notifyListeners();
+        if (file.isEmpty) 'text': pending.text else 'path': file,
+        'replyToId': pending.replyToId,
+        'tmpId': pending.tmpId,
+      });
       return true;
     } on KcoreException catch (e) {
-      final i = t.messages.indexWhere((m) => m.id == pending.id);
-      if (i >= 0) t.messages[i] = Message({...pending.json, 'status': 'failed'});
+      final t = _threadFor(convId);
+      // No bubble left: the echo already replaced it, so it did go out
+      // (the phone answered late).
+      final i = t.messages.indexWhere((m) => m.isLocal && m.tmpId == pending.tmpId);
+      if (i < 0) return true;
+      final failed = Message({...pending.json, 'status': 'failed'});
+      t.messages[i] = failed;
+      _outbox.add(failed.tmpId);
+      db.saveOutbox(failed);
       _error(e);
       notifyListeners();
       return false;
     }
+  }
+
+  /// Try Again on a "Not Delivered" bubble: sends it anew (as a new message
+  /// at the bottom of the chat).
+  Future<bool> resend(Message m) async {
+    if (m.status != 'failed' || !m.fromMe) return false;
+    final t = _threadFor(m.conversationId);
+    var file = m.media.firstOrNull?.localPath ?? '';
+    if (!m.isLocal && m.media.isNotEmpty) {
+      // A failure the phone reported: the file has to come back from it.
+      file = await mediaFile(m.media.first) ?? '';
+    }
+    if (m.media.isNotEmpty && (file.isEmpty || !File(file).existsSync())) {
+      _error('The file is no longer available. Attach it again to resend.');
+      return false;
+    }
+    await discardFailed(m);
+    final next = file.isEmpty
+        ? Message.pending(tmpId: newTmpId(), convId: m.conversationId, text: m.text, replyToId: m.replyToId)
+        : _pendingFile(m.conversationId, file, replyToId: m.replyToId);
+    t.upsert(next);
+    notifyListeners();
+    return _deliver(next);
+  }
+
+  /// Delete on a "Not Delivered" bubble.
+  Future<void> discardFailed(Message m) async {
+    if (!m.isLocal) return deleteMessage(m);
+    _threads[m.conversationId]?.messages.removeWhere((x) => x.isLocal && x.tmpId == m.tmpId);
+    if (_outbox.remove(m.tmpId)) db.deleteOutbox(m.tmpId);
+    notifyListeners();
   }
 
   // Attachments picked in the composer, per chat, waiting for Send.
@@ -501,7 +541,11 @@ class AppState extends ChangeNotifier {
   /// bubble shows at once; files upload one at a time so they arrive in order.
   Future<void> sendDraft(String convId, String text) async {
     final files = _attachments.remove(convId) ?? const <String>[];
-    final pending = [for (final f in files) _pendingFile(convId, f)];
+    // A reply quotes with the first thing sent.
+    final reply = files.isEmpty ? '' : (_replyTo.remove(convId)?.id ?? '');
+    final pending = [
+      for (final (i, f) in files.indexed) _pendingFile(convId, f, replyToId: i == 0 ? reply : '')
+    ];
     if (pending.isEmpty) {
       await sendText(convId, text);
       return;
@@ -915,7 +959,9 @@ class AppState extends ChangeNotifier {
   }
 
   Thread _threadFor(String convId) => _threads.putIfAbsent(convId, () {
-        return Thread(convId)..addAll(db.messages(convId)); // instant from cache
+        return Thread(convId)
+          ..addAll(db.messages(convId)) // instant from cache
+          ..addAll(db.outbox(convId)); // sends that failed, awaiting Try Again
       });
 
   /// Message to scroll to and flash in the open conversation (from search).
@@ -929,7 +975,7 @@ class AppState extends ChangeNotifier {
     if (!t.messages.any((m) => m.id == msgId)) {
       final us = ts.microsecondsSinceEpoch;
       t.addAll([...db.messagesSince(convId, us), ...db.messagesBefore(convId, us, limit: 30)]);
-      final oldest = t.messages.lastWhere((m) => !m.isPending, orElse: () => t.messages.last);
+      final oldest = t.messages.lastWhere((m) => !m.isLocal, orElse: () => t.messages.last);
       t.cursor = {'lastItemId': oldest.id, 'lastItemTimestamp': oldest.timestamp.microsecondsSinceEpoch};
       t.reachedStart = false;
     }
@@ -1190,7 +1236,7 @@ class AppState extends ChangeNotifier {
     if (t == null || t.loadingMore || t.reachedStart) return;
     // Fully downloaded chats page from the local cache (no phone round trip).
     if ((db.backfillRow(convId)?.done ?? false) && t.messages.isNotEmpty) {
-      final oldest = t.messages.lastWhere((m) => !m.isPending, orElse: () => t.messages.last);
+      final oldest = t.messages.lastWhere((m) => !m.isLocal, orElse: () => t.messages.last);
       final older = db.messagesBefore(convId, oldest.timestamp.microsecondsSinceEpoch, limit: 100);
       if (older.isNotEmpty) {
         t.addAll(older);
@@ -1203,7 +1249,7 @@ class AppState extends ChangeNotifier {
     }
     if (t.cursor == null && t.messages.isNotEmpty) {
       // No cursor yet (only cache loaded): build one from the oldest message.
-      final oldest = t.messages.lastWhere((m) => !m.isPending, orElse: () => t.messages.last);
+      final oldest = t.messages.lastWhere((m) => !m.isLocal, orElse: () => t.messages.last);
       t.cursor = {'lastItemId': oldest.id, 'lastItemTimestamp': oldest.timestamp.microsecondsSinceEpoch};
     }
     t.loadingMore = true;
@@ -1236,7 +1282,7 @@ class AppState extends ChangeNotifier {
     final c = _convs[convId];
     final t = _threads[convId];
     if (c == null || t == null || t.messages.isEmpty) return;
-    final latest = t.messages.firstWhere((m) => !m.isPending, orElse: () => t.messages.first);
+    final latest = t.messages.firstWhere((m) => !m.isLocal, orElse: () => t.messages.first);
     if (!c.unread) return;
     core.call('markRead', {'convId': convId, 'msgId': latest.id}).catchError((Object e) {
       _error(e);
@@ -1251,26 +1297,11 @@ class AppState extends ChangeNotifier {
     text = text.trim();
     if (text.isEmpty) return false;
     final t = _threads.putIfAbsent(convId, () => Thread(convId));
-    // Temporary local id until kcore returns the real tmpId.
-    final localId = 'local-${DateTime.now().microsecondsSinceEpoch}';
-    t.upsert(Message.pending(tmpId: localId, convId: convId, text: text));
+    final pending = Message.pending(
+        tmpId: newTmpId(), convId: convId, text: text, replyToId: _replyTo.remove(convId)?.id ?? '');
+    t.upsert(pending);
     notifyListeners();
-    try {
-      final reply = _replyTo.remove(convId);
-      final res = await core.call('sendText', {'convId': convId, 'text': text, 'replyToId': reply?.id ?? ''})
-          as Map<String, dynamic>;
-      final tmpId = res['tmpId'] as String;
-      final i = t.messages.indexWhere((m) => m.id == localId);
-      if (i >= 0) t.messages[i] = Message.pending(tmpId: tmpId, convId: convId, text: text);
-      notifyListeners();
-      return true;
-    } on KcoreException catch (e) {
-      final i = t.messages.indexWhere((m) => m.id == localId);
-      if (i >= 0) t.messages[i] = Message({...t.messages[i].json, 'status': 'failed'});
-      _error(e);
-      notifyListeners();
-      return false;
-    }
+    return _deliver(pending);
   }
 
   void setTyping(String convId, bool typing) {
@@ -1344,13 +1375,15 @@ class AppState extends ChangeNotifier {
 
   void _onMessage(Message m) {
     db.upsertMessages([m]);
+    // A send we gave up on (timed out) went through after all.
+    if (m.tmpId.isNotEmpty && _outbox.remove(m.tmpId)) db.deleteOutbox(m.tmpId);
     final t = _threads[m.conversationId];
     if (t != null) {
       if (m.tmpId.isEmpty && m.fromMe) {
         // Fallback echo match if the phone didn't carry the tmpId through:
         // the oldest sending bubble of the same kind.
         final i = t.messages.lastIndexWhere(
-          (x) => x.isPending && (m.media.isNotEmpty ? x.media.isNotEmpty : x.media.isEmpty && x.text == m.text),
+          (x) => x.isLocal && x.isPending && (m.media.isNotEmpty ? x.media.isNotEmpty : x.media.isEmpty && x.text == m.text),
         );
         if (i >= 0) t.messages.removeAt(i);
       }

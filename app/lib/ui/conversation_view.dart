@@ -208,7 +208,7 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
                           onRevealEnd: _threadDragEnd,
                         ),
                       ),
-                    if (i == statusIdx) _StatusLabel(m),
+                    if (i == statusIdx || (m.fromMe && m.status == 'failed')) _StatusLabel(m),
                   ],
                   ),
                 );
@@ -391,6 +391,9 @@ class _MessageBubbleState extends State<_MessageBubble> with SingleTickerProvide
     );
   }
 
+  /// A message that didn't go out: send it again or drop it.
+  void _openFailedMenu(Offset pos) => showFailedMenu(context, m, pos);
+
   /// Open / Copy for the links in a message (named by domain when there are several).
   static List<MenuItem> _linkItems(List<FoundLink> links) {
     if (links.isEmpty) return const [];
@@ -420,7 +423,9 @@ class _MessageBubbleState extends State<_MessageBubble> with SingleTickerProvide
   @override
   Widget build(BuildContext context) {
     final me = m.fromMe;
-    final canInteract = !m.isPending && !m.isDeleted;
+    final failed = m.fromMe && m.status == 'failed';
+    // Nothing to react or reply to until the phone has the message.
+    final canInteract = !m.isLocal && !m.isPending && !m.isDeleted && !failed;
     final canReply = AppScope.of(context).canReply(m); // RCS only
     final bubble = _BubbleBody(
       message: m,
@@ -449,9 +454,14 @@ class _MessageBubbleState extends State<_MessageBubble> with SingleTickerProvide
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
+        onTapUp: failed ? (d) => _openFailedMenu(d.globalPosition) : null,
         onDoubleTap: canInteract ? _openTapbacks : null,
-        onSecondaryTapUp: canInteract ? (d) => _openMenu(d.globalPosition) : null,
-        onLongPressStart: canInteract ? (d) => _openMenu(d.globalPosition) : null,
+        onSecondaryTapUp: failed
+            ? (d) => _openFailedMenu(d.globalPosition)
+            : (canInteract ? (d) => _openMenu(d.globalPosition) : null),
+        onLongPressStart: failed
+            ? (d) => _openFailedMenu(d.globalPosition)
+            : (canInteract ? (d) => _openMenu(d.globalPosition) : null),
         onHorizontalDragStart: (_) {
           _decided = false;
           _replyCtrl?.stop();
@@ -914,14 +924,36 @@ class _StatusLabel extends StatelessWidget {
       _ => null,
     };
     if (label == null) return const SizedBox.shrink();
-    return Padding(
+    final failed = m.status == 'failed';
+    final text = Padding(
       padding: const EdgeInsets.only(right: 4, bottom: 4),
-      child: Text(label,
+      child: Text(failed ? '$label · Try Again' : label,
+          key: failed ? ValueKey('failed-${m.id}') : null,
           textAlign: TextAlign.right,
-          style: KText.secondary(context, size: 11).copyWith(
-              color: m.status == 'failed' ? const Color(0xFFFF453A) : null, fontWeight: FontWeight.w500)),
+          style: KText.secondary(context, size: 11)
+              .copyWith(color: failed ? const Color(0xFFFF453A) : null, fontWeight: FontWeight.w500)),
+    );
+    if (!failed) return text;
+    return Align(
+      alignment: Alignment.centerRight,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (d) => showFailedMenu(context, m, d.globalPosition),
+        child: text,
+      ),
     );
   }
+}
+
+/// Try Again / Copy / Delete for a message that wasn't delivered.
+void showFailedMenu(BuildContext context, Message m, Offset pos) {
+  final s = AppScope.read(context);
+  showContextMenu(context, position: pos, items: [
+    MenuItem('Try Again', CupertinoIcons.arrow_clockwise, () => s.resend(m)),
+    if (m.text.isNotEmpty)
+      MenuItem('Copy', CupertinoIcons.doc_on_doc, () => Clipboard.setData(ClipboardData(text: m.text))),
+    MenuItem('Delete', CupertinoIcons.trash, () => s.discardFailed(m), destructive: true),
+  ]);
 }
 
 class _TypingBubble extends StatefulWidget {

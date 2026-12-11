@@ -1,6 +1,8 @@
 // Mirrors core/model.go. JSON is stored verbatim in the local cache so new
 // Go-side fields don't require a DB migration.
 
+import 'dart:math';
+
 DateTime _ts(Object? v) =>
     v is String ? DateTime.parse(v).toLocal() : DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -100,6 +102,17 @@ class Reaction {
   final List<String> participantIds;
 }
 
+/// A random UUID (v4), the format Google Messages uses for the temporary ID
+/// that ties a sent message to the phone's echo of it.
+String newTmpId() {
+  final r = Random.secure();
+  final b = List<int>.generate(16, (_) => r.nextInt(256));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  final h = [for (final x in b) x.toRadixString(16).padLeft(2, '0')].join();
+  return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+}
+
 class Message {
   Message(this.json);
   final Map<String, dynamic> json;
@@ -110,8 +123,10 @@ class Message {
     required String convId,
     required String text,
     List<Media> media = const [],
+    String replyToId = '',
   }) => Message({
     if (media.isNotEmpty) 'media': [for (final m in media) m.json],
+    if (replyToId.isNotEmpty) 'replyToId': replyToId,
     'id': tmpId,
     'tmpId': tmpId,
     'conversationId': convId,

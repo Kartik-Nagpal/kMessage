@@ -77,8 +77,32 @@ class LocalDb {
         PRAGMA user_version = 3;
       ''');
     }
+    if (version < 4) {
+      // Messages that failed to send, kept until Try Again or Delete (the
+      // phone never saw them, so they exist nowhere else).
+      db.execute('''
+        CREATE TABLE outbox (
+          tmp_id  TEXT PRIMARY KEY,
+          conv_id TEXT NOT NULL,
+          json    TEXT NOT NULL
+        );
+        PRAGMA user_version = 4;
+      ''');
+    }
     return LocalDb._(db);
   }
+
+  // --------------------------------------------------------------- outbox
+
+  void saveOutbox(Message m) => _db.execute(
+      'INSERT OR REPLACE INTO outbox(tmp_id, conv_id, json) VALUES (?, ?, ?)',
+      [m.tmpId, m.conversationId, jsonEncode(m.json)]);
+
+  void deleteOutbox(String tmpId) => _db.execute('DELETE FROM outbox WHERE tmp_id = ?', [tmpId]);
+
+  /// Failed sends, for one chat or (null) all of them.
+  List<Message> outbox([String? convId]) => _msgs(
+      'SELECT json FROM outbox${convId == null ? '' : ' WHERE conv_id = ?'}', [?convId]);
 
   // ------------------------------------------------------------ scheduled
 
@@ -150,7 +174,7 @@ class LocalDb {
     _db.execute('BEGIN');
     try {
       for (var m in msgs) {
-        if (m.isPending) continue; // optimistic bubbles are memory-only
+        if (m.isLocal) continue; // bubbles the phone hasn't echoed aren't messages yet
         if (m.media.any((x) => !x.hasFull)) {
           final row = prev.select([m.id]);
           if (row.isNotEmpty) {

@@ -1,0 +1,231 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kmessage/core_bridge/kcore.dart';
+import 'package:kmessage/data/db.dart';
+import 'package:kmessage/data/models.dart';
+import 'package:kmessage/state/app_state.dart';
+import 'package:kmessage/ui/app_scope.dart';
+import 'package:kmessage/ui/conversation_view.dart';
+
+/// Sends finish only when the test completes them.
+class FakeCore extends Kcore {
+  FakeCore() : super.forTesting();
+  final ctrl = StreamController<Map<String, dynamic>>.broadcast(sync: true);
+  final calls = <(String, Map<String, dynamic>)>[];
+  final sends = <Completer<dynamic>>[];
+  @override
+  Stream<Map<String, dynamic>> get events => ctrl.stream;
+  @override
+  Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async {
+    calls.add((method, params));
+    if (method == 'sendText' || method == 'sendFile') {
+      final c = Completer<dynamic>();
+      sends.add(c);
+      return c.future;
+    }
+    if (method == 'reactivate') scheduleMicrotask(() => ctrl.add({'kind': 'state', 'state': 'connected'}));
+    return method == 'fetchMessages' ? {'messages': []} : null;
+  }
+
+  Map<String, dynamic> lastSend() => calls.lastWhere((c) => c.$1.startsWith('send')).$2;
+  void echo(String tmpId, String status, {String id = 'real', String text = 'hi'}) => ctrl.add({
+        'kind': 'message',
+        'message': {
+          'id': id,
+          'tmpId': tmpId,
+          'conversationId': 'c',
+          'fromMe': true,
+          'status': status,
+          'text': text,
+          'transport': 'rcs',
+          'timestamp': DateTime.now().toUtc().toIso8601String(),
+        },
+      });
+}
+
+Future<void> tick() => Future<void>.delayed(Duration.zero);
+
+void main() {
+  late Directory dir;
+  late LocalDb db;
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('kmessage_send');
+    db = LocalDb.open(dir.path);
+    db.upsertConversations([
+      Conversation({'id': 'c', 'name': 'Chat', 'isRcs': true})
+    ]);
+  });
+  tearDown(() {
+    db.close();
+    dir.deleteSync(recursive: true);
+  });
+
+  AppState make(FakeCore core) => AppState(core, db, hasSession: true, dataDir: dir.path)
+    ..grabFrame = ((_, _) async => false)
+    ..dismissNotification = (id) async {};
+
+  test('the app picks the tmpId: an echo that beats the send call leaves one bubble', () async {
+    final core = FakeCore();
+    final s = make(core);
+    final sent = s.sendText('c', 'hi');
+    await tick();
+    final tmpId = core.lastSend()['tmpId'] as String;
+    expect(RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$').hasMatch(tmpId), isTrue);
+    expect(s.thread('c')!.messages.single.isLocal, isTrue);
+    // The phone echoes (already delivered) before the call returns.
+    core.echo(tmpId, 'delivered');
+    core.sends.single.complete({'tmpId': tmpId});
+    expect(await sent, isTrue);
+    final msgs = s.thread('c')!.messages;
+    expect(msgs, hasLength(1));
+    expect(msgs.single.id, 'real');
+    expect(msgs.single.status, 'delivered');
+    s.dispose();
+  });
+
+  test('a real message still "sending" is saved and updated, not treated as a placeholder', () async {
+    final core = FakeCore();
+    final s = make(core);
+    final sent = s.sendText('c', 'hi');
+    await tick();
+    final tmpId = core.lastSend()['tmpId'] as String;
+    core.sends.single.complete(null);
+    await sent;
+    core.echo(tmpId, 'sending');
+    expect(s.thread('c')!.messages.single.id, 'real');
+    expect(db.messages('c').single.status, 'sending'); // survives leaving the chat
+    core.echo(tmpId, 'delivered');
+    expect(s.thread('c')!.messages.single.status, 'delivered');
+    expect(db.messages('c').single.status, 'delivered');
+    s.dispose();
+  });
+
+  test('coming back to the app re-fetches the open chat (a status missed meanwhile)', () async {
+    final core = FakeCore();
+    final s = make(core);
+    await s.select('c');
+    final before = core.calls.where((c) => c.$1 == 'fetchMessages').length;
+    await s.onFocus();
+    expect(core.calls.where((c) => c.$1 == 'fetchMessages').length, before + 1);
+    s.dispose();
+  });
+
+  test('a failed send stays, survives a restart, and Try Again sends it anew', () async {
+    final core = FakeCore();
+    final s = make(core);
+    final sent = s.sendText('c', 'hello');
+    await tick();
+    core.sends.single.completeError(KcoreException('sendText', 'timeout'));
+    expect(await sent, isFalse);
+    final failed = s.thread('c')!.messages.single;
+    expect(failed.status, 'failed');
+    expect(db.outbox('c').single.text, 'hello');
+
+    // Restart: the bubble is still there.
+    s.dispose();
+    final core2 = FakeCore();
+    final s2 = make(core2);
+    await s2.select('c');
+    final back = s2.thread('c')!.messages.single;
+    expect((back.status, back.text, back.isLocal), ('failed', 'hello', true));
+
+    final again = s2.resend(back);
+    await tick();
+    expect(core2.lastSend()['text'], 'hello');
+    expect(core2.lastSend()['tmpId'], isNot(back.tmpId));
+    expect(db.outbox('c'), isEmpty);
+    expect(s2.thread('c')!.messages.single.status, 'sending');
+    core2.sends.single.complete(null);
+    expect(await again, isTrue);
+    s2.dispose();
+  });
+
+  test('a send that timed out but went through: the late echo replaces the failed bubble', () async {
+    final core = FakeCore();
+    final s = make(core);
+    final sent = s.sendText('c', 'hi');
+    await tick();
+    final tmpId = core.lastSend()['tmpId'] as String;
+    core.sends.single.completeError(KcoreException('sendText', 'timeout'));
+    await sent;
+    expect(s.thread('c')!.messages.single.status, 'failed');
+    core.echo(tmpId, 'sent');
+    expect(s.thread('c')!.messages.single.status, 'sent');
+    expect(db.outbox('c'), isEmpty);
+    s.dispose();
+  });
+
+  test('Delete drops a failed message for good', () async {
+    final core = FakeCore();
+    final s = make(core);
+    final sent = s.sendText('c', 'oops');
+    await tick();
+    core.sends.single.completeError(KcoreException('sendText', 'no'));
+    await sent;
+    await s.discardFailed(s.thread('c')!.messages.single);
+    expect(s.thread('c')!.messages, isEmpty);
+    expect(db.outbox(), isEmpty);
+    s.dispose();
+  });
+
+  test('a failed file keeps its path for Try Again', () async {
+    final core = FakeCore();
+    final s = make(core);
+    final f = File('${dir.path}/a.txt')..writeAsStringSync('x');
+    final sent = s.sendFile('c', f.path);
+    await tick();
+    core.sends.single.completeError(KcoreException('sendFile', 'upload: offline'));
+    expect(await sent, isFalse);
+    final again = s.resend(s.thread('c')!.messages.single);
+    await tick();
+    expect(core.lastSend()['path'], f.path);
+    core.sends.last.complete(null);
+    expect(await again, isTrue);
+    s.dispose();
+  });
+
+  test('sending while another device holds the session takes it first', () async {
+    final core = FakeCore();
+    final s = make(core);
+    core.ctrl.add({'kind': 'state', 'state': 'browser_inactive', 'detail': 'BROWSER_INACTIVE'});
+    final sent = s.sendText('c', 'hi');
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    final order = [for (final c in core.calls) c.$1];
+    expect(order.indexOf('reactivate'), lessThan(order.indexOf('sendText')));
+    core.sends.single.complete(null);
+    await sent;
+    s.dispose();
+  });
+
+  testWidgets('"Not Delivered" offers Try Again and Delete', (t) async {
+    final core = FakeCore();
+    final s = make(core);
+    await t.runAsync(() => s.select('c'));
+    final sent = s.sendText('c', 'hello');
+    await t.runAsync(tick);
+    core.sends.single.completeError(KcoreException('sendText', 'no'));
+    await t.runAsync(() => sent);
+    s.clearError();
+    await t.pumpWidget(AppScope(
+      state: s,
+      child: const CupertinoApp(home: CupertinoPageScaffold(child: ConversationView(convId: 'c'))),
+    ));
+    await t.pump();
+    expect(find.text('Not Delivered · Try Again'), findsOneWidget);
+    await t.tap(find.text('Not Delivered · Try Again'));
+    await t.pump();
+    expect(find.text('Try Again'), findsOneWidget);
+    expect(find.text('Delete'), findsOneWidget);
+    await t.tap(find.text('Try Again'));
+    await t.runAsync(tick);
+    await t.pump();
+    expect(core.calls.where((c) => c.$1 == 'sendText'), hasLength(2));
+    expect(find.text('Sending…'), findsOneWidget);
+    core.sends.last.complete(null);
+    await t.pumpWidget(const SizedBox());
+    s.dispose();
+  });
+}

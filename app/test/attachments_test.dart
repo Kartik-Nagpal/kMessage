@@ -134,7 +134,8 @@ void main() {
       'kind': 'message',
       'message': {
         'id': 'real0',
-        'tmpId': 'f0',
+        // The app chose the tmpId and passed it with the send.
+        'tmpId': core.calls.firstWhere((c) => c.$1 == 'sendFile').$2['tmpId'],
         'conversationId': 'c',
         'fromMe': true,
         'status': 'sent',

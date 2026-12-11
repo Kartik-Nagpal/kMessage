@@ -84,6 +84,7 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Thread | swipe left | reveal timestamps |
 | Message | double-click, or hover → 🙂 | tapback (❤️ 👍 👎 😂 😮 🤔) |
 | Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Open/Copy Link · Delete for Me |
+| Message marked **Not Delivered** | click / tap it | Try Again · Copy · Delete. It stays (also after a restart) until you pick one; Try Again sends it as a new message |
 | Video in a message | click / tap ▶ | downloads it and plays full screen (Space play/pause · Esc or swipe down closes) |
 | Link in a message | click / tap | opens in your browser (emails open your mail app) |
 | Composer | `+` | attach photos, videos or files: they wait as thumbnails above the text box (scroll sideways, ✕ removes one) and go with Send |

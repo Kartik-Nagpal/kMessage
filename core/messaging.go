@@ -131,6 +131,11 @@ type SendOptions struct {
 	ReplyToID string
 	// SIMNumber overrides the conversation's default SIM (0 = default).
 	SIMNumber int32
+	// TmpID is the caller's ID for this message (a UUID, as newTmpID makes);
+	// empty generates one. The app picks it up front so its "Sending…"
+	// bubble matches the phone's echo even when the echo arrives before the
+	// send call returns.
+	TmpID string
 }
 
 func (c *Core) buildSend(ctx context.Context, convID string, opts SendOptions) (*gmproto.SendMessageRequest, error) {
@@ -138,7 +143,10 @@ func (c *Core) buildSend(ctx context.Context, convID string, opts SendOptions) (
 	if err != nil {
 		return nil, err
 	}
-	tmp := newTmpID()
+	tmp := opts.TmpID
+	if tmp == "" {
+		tmp = newTmpID()
+	}
 	sim := conv.simPayload
 	if opts.SIMNumber != 0 {
 		sim = &gmproto.SIMPayload{SIMNumber: opts.SIMNumber}
