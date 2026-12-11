@@ -327,7 +327,7 @@ Releases are GitHub Releases with two downloads:
    number that didn't go up, or a debug-signed APK. It then builds the APK (verifying its
    signature) and the Linux tarball, and publishes both with the commits since the previous tag
    as notes. Run it on an x86_64 Linux machine.
-   `./release.sh --dry-run` builds and verifies only.
+   `./release.sh --dry-run` builds and verifies only. `./release.sh --prerelease` publishes an alpha or beta (version like `0.2.0-alpha.1+5`) as a GitHub pre-release, so "Latest" stays on the last full release.
 
 **Signing key**: `app/android/key.properties` (gitignored) points at the keystore, which lives
 outside the repo (`~/.local/share/kmessage-signing/`, with a copy of `key.properties`). Without
