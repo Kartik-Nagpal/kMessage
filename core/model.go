@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"go.mau.fi/mautrix-gmessages/pkg/libgm"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 )
 
@@ -168,11 +169,33 @@ func transportOf(m *gmproto.Message) string {
 	return "unknown"
 }
 
+// mediaMIME is the attachment's type: what the sender said, else what the
+// phone's format field says (some messages carry only that). The app picks
+// its tile (picture, video, audio player, file) from it.
+func mediaMIME(mc *gmproto.MediaContent) string {
+	sent := strings.ToLower(strings.TrimSpace(mc.GetMimeType()))
+	if sent != "" && sent != "application/octet-stream" {
+		return sent
+	}
+	if byFormat := libgm.FormatToMediaType[mc.GetFormat()].Format; byFormat != "" {
+		return byFormat
+	}
+	switch mc.GetFormat() {
+	case gmproto.MediaFormats_AUDIO_UNSPECIFIED:
+		return "audio/x-unknown"
+	case gmproto.MediaFormats_VIDEO_UNSPECIFIED:
+		return "video/x-unknown"
+	case gmproto.MediaFormats_IMAGE_UNSPECIFIED:
+		return "image/x-unknown"
+	}
+	return sent
+}
+
 func convertMedia(mc *gmproto.MediaContent, actionID string) Media {
 	return Media{
 		ID:              mc.GetMediaID(),
 		Name:            mc.GetMediaName(),
-		MimeType:        mc.GetMimeType(),
+		MimeType:        mediaMIME(mc),
 		Size:            mc.GetSize(),
 		Width:           mc.GetDimensions().GetWidth(),
 		Height:          mc.GetDimensions().GetHeight(),

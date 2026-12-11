@@ -8,12 +8,14 @@ import 'package:path/path.dart' as p;
 import '../core_bridge/kcore.dart';
 import '../data/db.dart';
 import '../data/models.dart';
+import '../services/audio_playback.dart';
 import '../services/avatars.dart';
 import '../services/backfill.dart';
 import '../services/device_conditions.dart';
 import '../services/notifications.dart';
 import '../services/session_policy.dart';
 import '../services/video_frame.dart';
+import '../services/voice_recorder.dart';
 import 'settings.dart';
 
 enum ConnState {
@@ -49,7 +51,13 @@ class Thread {
 
   void upsert(Message m) {
     // Replace an optimistic bubble once the phone echoes the real message.
-    if (m.tmpId.isNotEmpty) messages.removeWhere((x) => x.isLocal && x.tmpId == m.tmpId);
+    if (m.tmpId.isNotEmpty) {
+      final local = messages.where((x) => x.isLocal && x.tmpId == m.tmpId).firstOrNull;
+      if (local != null) {
+        messages.remove(local);
+        m = Message.keepLocalFiles(m, local);
+      }
+    }
     final i = messages.indexWhere((x) => x.id == m.id);
     if (i >= 0) {
       messages[i] = Message.keepMedia(m, messages[i]);
@@ -112,6 +120,26 @@ class AppState extends ChangeNotifier {
 
   /// Contact and group photos.
   late final AvatarCache avatars;
+
+  /// The in-chat audio player (voice messages, audio files).
+  final audio = AudioPlayback();
+
+  /// Records voice messages; swapped out in tests.
+  VoiceRecorder recorder = SystemVoiceRecorder();
+
+  /// Longest voice message; recording stops there.
+  static const maxVoiceMessage = Duration(minutes: 5);
+
+  /// Where the next voice message is recorded: its own folder under
+  /// [draftsDir], like other content that isn't a file yet.
+  String newVoicePath() {
+    final dir = Directory(p.join(draftsDir, '${DateTime.now().microsecondsSinceEpoch}-${_draftSeq++}'))
+      ..createSync(recursive: true);
+    return p.join(dir.path, 'Voice message.m4a');
+  }
+
+  /// A recording that was cancelled or came out empty.
+  void discardVoice(String path) => _deleteDraftFile(path);
 
   /// Background history download for search (Phase 3).
   late final BackfillWorker backfill;
@@ -540,10 +568,14 @@ class AppState extends ChangeNotifier {
   void removeAttachment(String convId, String path) {
     _attachments[convId]?.remove(path);
     if (_attachments[convId]?.isEmpty ?? false) _attachments.remove(convId);
+    audio.stop(draftMediaId(path)); // a clip being previewed
     _deleteDraftFile(path);
     _saveDrafts();
     notifyListeners();
   }
+
+  /// The ID a queued attachment's tile (and the player) knows it by.
+  static String draftMediaId(String path) => 'draft-${path.hashCode}';
 
   // Text typed in a chat's composer but not sent. With [_attachments] it is
   // the chat's draft, kept (kv 'drafts') across chat switches and restarts.
@@ -1371,8 +1403,37 @@ class AppState extends ChangeNotifier {
   }
 
   void _startScheduler() {
-    _schedTimer ??= Timer.periodic(const Duration(seconds: 30), (_) => runScheduler());
+    _schedTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
+      runScheduler();
+      refreshUnconfirmed();
+    });
     unawaited(runScheduler());
+  }
+
+  /// A send's "Sending…" is cleared by the phone's update, and updates only
+  /// reach the device holding Google's active slot; losing the slot isn't
+  /// always announced. A request still gets its answer, though. So a chat
+  /// with a message of ours still unconfirmed after a few seconds is fetched
+  /// again (every 30 s, for up to 10 minutes after the send).
+  Future<void> refreshUnconfirmed({DateTime? now}) async {
+    if (conn != ConnState.connected && conn != ConnState.browserInactive) return;
+    final t = now ?? DateTime.now();
+    for (final thread in _threads.values.toList()) {
+      final waiting = thread.messages.any((m) {
+        if (!m.fromMe || !m.isPending) return false;
+        final age = t.difference(m.timestamp);
+        return age > const Duration(seconds: 8) && age < const Duration(minutes: 10);
+      });
+      if (!waiting) continue;
+      try {
+        final page =
+            await core.call('fetchMessages', {'convId': thread.convId, 'count': 20}) as Map<String, dynamic>;
+        _applyPage(thread, page, older: false);
+        notifyListeners();
+      } on KcoreException catch (e) {
+        debugPrint('unconfirmed-send refresh failed: $e');
+      }
+    }
   }
 
   // ------------------------------------------------------------------ compose
@@ -1832,6 +1893,8 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _sub.cancel();
+    audio.dispose();
+    recorder.dispose();
     backfill.stop();
     avatars.dispose();
     _deferredTimer?.cancel();

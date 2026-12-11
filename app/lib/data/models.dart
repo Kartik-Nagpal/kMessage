@@ -157,6 +157,23 @@ class Message {
   bool get isTombstone => status == 'tombstone';
   bool get isDeleted => status == 'deleted';
   bool get isSms => transport == 'sms' || transport == 'mms';
+  /// The phone's echo of a message sent from here, pointing at the files it
+  /// was sent from: while the message is still going out the echo has no
+  /// downloadable file yet, and the one on this device plays and shows at once.
+  static Message keepLocalFiles(Message echo, Message local) {
+    final parts = echo.json['media'] as List?;
+    final sent = local.media;
+    if (parts == null || parts.length != sent.length) return echo;
+    if (!sent.any((x) => x.localPath.isNotEmpty)) return echo;
+    return Message({
+      ...echo.json,
+      'media': [
+        for (final (i, part) in parts.cast<Map<String, dynamic>>().indexed)
+          sent[i].localPath.isEmpty ? part : {...part, 'localPath': sent[i].localPath}
+      ],
+    });
+  }
+
   /// [newer] with any media part that lost its full ID (a later update or a
   /// re-fetched history page) filled back in from [older].
   static Message keepMedia(Message newer, Message? older) {
@@ -193,6 +210,7 @@ class Message {
     if (m.isEmpty) return '';
     if (m.every((x) => x.isImage)) return m.length == 1 ? 'Photo' : '${m.length} Photos';
     if (m.every((x) => x.isVideo)) return m.length == 1 ? 'Video' : '${m.length} Videos';
+    if (m.every((x) => x.isAudio)) return m.length == 1 ? 'Audio message' : '${m.length} Audio messages';
     return 'Attachment';
   }
 

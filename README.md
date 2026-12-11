@@ -53,7 +53,8 @@ go build -o bin/kcli ./cmd/kcli
 
 Requires Flutter (installed at `~/.local/flutter`; add `$HOME/.local/flutter/bin` to PATH) and
 `libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev` (WebKitGTK for the sign-in window) and
-`libmpv-dev` (video playback). The
+`libmpv-dev` (video and audio playback). Recording voice messages also needs `pulseaudio-utils`
+and `ffmpeg` at run time. The
 Linux CMake build compiles the Go core automatically.
 
 **Signing in**: on first launch (or when Google signs you out) click **Sign in with Google**. A
@@ -87,6 +88,9 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Message | right-click / long-press → **Forward…** | "Forward to…": pick a chat; the message's text goes to its message box and its pictures, videos and files to its thumbnails (after any draft already there). Nothing is sent until you press Send, so you can add a comment first |
 | Message marked **Not Delivered** | click / tap it | Try Again · Copy · Delete. It stays (also after a restart) until you pick one; Try Again sends it as a new message |
 | Video in a message | click / tap ▶ | downloads it and plays full screen (Space play/pause · Esc or swipe down closes) |
+| Audio in a message (a voice message, a song) | click / tap ▶ | downloads it and plays in the bubble; click or drag along the bar to jump. One clip plays at a time. A format kMessage can't play shows **Open in another app** |
+| Composer, RCS chat, nothing typed or attached | click / tap the microphone | records a voice message: ✕ cancels, ■ stops and puts the clip with the thumbnails (▶ there plays it back), and it goes with Send |
+| Composer, RCS chat, nothing typed or attached | hold the microphone | records while held and **sends when you let go**; slide away from the button (it turns grey) and let go to cancel. A press shorter than half a second is a tap, so it never sends by itself |
 | Link in a message | click / tap | opens in your browser (emails open your mail app) |
 | Composer | `+` | attach photos, videos or files: they wait as thumbnails above the text box (scroll sideways, ✕ removes one) and go with Send |
 | Open chat (desktop) | drag files, or a picture from a web page, onto it | "Drop to attach": they join the thumbnails above the text box |
@@ -104,6 +108,13 @@ tapbacks.
 Capitalization: each sentence starts with a capital letter (Settings → Capitalize sentences). On
 Android the keyboard starts in Shift, as other apps do. On desktop the first letter is capitalized as
 you type it; to keep it lowercase, press Backspace and type it again.
+
+Voice messages are AAC (`.m4a`), mono, about 360 KB a minute, and stop at 5 minutes (the clip
+then waits with the thumbnails). The microphone only shows in RCS chats: in an SMS chat a clip
+would go as an MMS, which carriers cap at about 1 MB; an audio file can still be attached there
+with `+`. On Linux recording needs `parecord`, `pactl` and `ffmpeg`
+(`sudo apt install pulseaudio-utils ffmpeg`); without them the button says so. Android asks for
+the microphone the first time. Leaving the chat while recording drops the recording.
 
 Swipes follow iOS: rows and bubbles settle with a spring, resist past their limits, and give a
 haptic tick (on phones) when a full swipe or a reply arms and again if you back off. Lists bounce
@@ -214,6 +225,10 @@ other every few seconds, each missing updates in between (late notifications, a 
   what it already has.
 - After taking the slot, kMessage reloads the chat list and the open chat and notifies for
   anything that arrived meanwhile. A scheduled message that comes due takes the slot too.
+- Losing the slot isn't always announced (seen on the phone: after a send, no further updates
+  arrived although the connection said it was live). So a chat with a message of yours still on
+  "Sending…" is fetched again every 30 seconds, for up to 10 minutes; a request is answered
+  whoever holds the slot.
 - `kcli` still takes the slot back by itself, so running it next to the app makes the two trade it.
 
 ## Windows
@@ -234,7 +249,7 @@ Flutter can't cross-compile a Windows app from Linux, so the app is built on the
 4. WebView2 Runtime is needed for the sign-in window (built into Windows 11).
 
 **Windows test checklist**: Sign in with Google pairs · notifications appear (and clicking opens
-the chat) · trackpad two-finger swipes on chat rows · tray icon + close-to-tray · Start on login
+the chat) · a voice message plays in its bubble, and the microphone records one (tap and hold) · trackpad two-finger swipes on chat rows · tray icon + close-to-tray · Start on login
 (check Task Manager → Startup apps) · search works after history download.
 
 ## Android

@@ -196,3 +196,25 @@ func TestFileMIME(t *testing.T) {
 		}
 	}
 }
+
+func TestMediaMIME(t *testing.T) {
+	for _, c := range []struct {
+		sent   string
+		format gmproto.MediaFormats
+		want   string
+	}{
+		{"audio/mp4", gmproto.MediaFormats_AUDIO_MP4, "audio/mp4"},
+		{"Audio/AMR", 0, "audio/amr"},
+		// Nothing usable from the sender: the phone's format decides.
+		{"", gmproto.MediaFormats_AUDIO_OGG, "audio/ogg"},
+		{"application/octet-stream", gmproto.MediaFormats_AUDIO_AMR, "audio/amr"},
+		{"", gmproto.MediaFormats_AUDIO_UNSPECIFIED, "audio/x-unknown"},
+		{"", gmproto.MediaFormats_IMAGE_JPEG, "image/jpeg"},
+		{"", 0, ""},
+	} {
+		got := mediaMIME(&gmproto.MediaContent{MimeType: c.sent, Format: c.format})
+		if got != c.want {
+			t.Errorf("mediaMIME(%q, %v) = %q, want %q", c.sent, c.format, got, c.want)
+		}
+	}
+}

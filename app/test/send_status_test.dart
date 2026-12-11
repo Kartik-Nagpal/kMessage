@@ -27,8 +27,11 @@ class FakeCore extends Kcore {
       return c.future;
     }
     if (method == 'reactivate') scheduleMicrotask(() => ctrl.add({'kind': 'state', 'state': 'connected'}));
-    return method == 'fetchMessages' ? {'messages': []} : null;
+    return method == 'fetchMessages' ? {'messages': fetched} : null;
   }
+
+  /// What the phone answers a fetch of the chat with.
+  List<Map<String, dynamic>> fetched = [];
 
   Map<String, dynamic> lastSend() => calls.lastWhere((c) => c.$1.startsWith('send')).$2;
   void echo(String tmpId, String status, {String id = 'real', String text = 'hi'}) => ctrl.add({
@@ -255,6 +258,71 @@ void main() {
     expect(find.text('Sending…'), findsOneWidget);
     core.sends.last.complete(null);
     await t.pumpWidget(const SizedBox());
+    s.dispose();
+  });
+
+  test('a send whose update never arrives is confirmed by fetching the chat again', () async {
+    final core = FakeCore();
+    final s = make(core);
+    core.ctrl.add({'kind': 'state', 'state': 'connected'});
+    await s.select('c');
+    final sent = s.sendText('c', 'hi');
+    await tick();
+    final tmpId = core.lastSend()['tmpId'] as String;
+    core.sends.single.complete({'tmpId': tmpId});
+    await sent;
+    // The phone took it, but this device lost Google's slot unannounced: no
+    // update comes, and the bubble would say "Sending…" for good.
+    expect(s.thread('c')!.messages.single.isPending, isTrue);
+
+    int fetches() => core.calls.where((c) => c.$1 == 'fetchMessages').length;
+    final before = fetches();
+    await s.refreshUnconfirmed(); // too soon to worry
+    expect(fetches(), before);
+
+    core.fetched = [
+      {
+        'id': 'real', 'tmpId': tmpId, 'conversationId': 'c', 'fromMe': true, 'status': 'sent',
+        'text': 'hi', 'transport': 'rcs', 'timestamp': DateTime.now().toUtc().toIso8601String(),
+      }
+    ];
+    await s.refreshUnconfirmed(now: DateTime.now().add(const Duration(seconds: 30)));
+    expect(fetches(), before + 1);
+    final m = s.thread('c')!.messages.single;
+    expect((m.id, m.status, m.isLocal), ('real', 'sent', false));
+
+    // Nothing left waiting: no more fetching.
+    await s.refreshUnconfirmed(now: DateTime.now().add(const Duration(seconds: 60)));
+    expect(fetches(), before + 1);
+    s.dispose();
+  });
+
+  test('the echo of a sent file keeps pointing at the file it was sent from', () async {
+    final core = FakeCore();
+    final s = make(core);
+    final clip = File('${dir.path}/Voice message.m4a')..writeAsBytesSync([1, 2, 3]);
+    final sent = s.sendFile('c', clip.path);
+    await tick();
+    final tmpId = core.lastSend()['tmpId'] as String;
+    // While it is going out the phone's echo has no downloadable file yet.
+    core.ctrl.add({
+      'kind': 'message',
+      'message': {
+        'id': 'real', 'tmpId': tmpId, 'conversationId': 'c', 'fromMe': true, 'status': 'sending',
+        'text': '', 'transport': 'mms', 'timestamp': DateTime.now().toUtc().toIso8601String(),
+        'media': [
+          {'id': '', 'mimeType': 'audio/mp4', 'name': 'Voice message.m4a', 'actionMessageId': 'a1'}
+        ],
+      },
+    });
+    core.sends.single.complete({'tmpId': tmpId});
+    await sent;
+    final media = s.thread('c')!.messages.single.media.single;
+    expect(media.hasFull, isTrue);
+    expect(await s.mediaFile(media), clip.path);
+    expect(core.calls.where((c) => c.$1 == 'downloadMedia'), isEmpty);
+    // The cache keeps the phone's version, not a path that won't outlive the draft.
+    expect(db.messages('c').single.media.single.localPath, isEmpty);
     s.dispose();
   });
 }
