@@ -347,3 +347,46 @@ func TestEveryCallIsServed(t *testing.T) {
 		t.Fatalf("not served: %s", got)
 	}
 }
+
+// The dev tool reads a data folder beside the app that is running on it:
+// without taking the folder, and without writing a byte.
+func TestReadingBesideARunningEngine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t, true, with(chat("a", 1), chat("b", 2)), func(r *rig) { history(r, "a", "m", 3, 1) })
+		r.show("a", true)
+		reader := New(Options{Dir: r.dir, Phone: gmfake.New(), Queue: api.NewQueue(), Log: zerolog.Nop(), ReadOnly: true})
+		st, err := reader.Open(bg, api.OpenParams{})
+		ok(t, err)
+		if !st.Open || st.Conn != api.ConnDisconnected {
+			t.Fatalf("%+v", st)
+		}
+		list, err := reader.chatList(bg, api.ChatListParams{})
+		ok(t, err)
+		eq(t, "chats", ids(list.Chats), "a b")
+		w, err := reader.threadWindow(bg, api.ThreadWindowParams{ConvID: "a"})
+		ok(t, err)
+		eq(t, "messages", msgIDs(w.Messages), "m3 m2 m1")
+		// It sees what the running engine stores meanwhile.
+		r.phone.Receive(gm.Message{ID: "m4", ConversationID: "a", Text: "new", Timestamp: time.Now()})
+		synctest.Wait()
+		w, _ = reader.threadWindow(bg, api.ThreadWindowParams{ConvID: "a"})
+		eq(t, "newest", w.Messages[0].ID, "m4")
+		// And can change nothing.
+		if _, err := reader.setMuted(bg, api.FlagParams{ConvID: "a", On: true}); err == nil {
+			t.Fatal("a read-only engine wrote")
+		}
+		if _, err := reader.sendText(bg, api.SendTextParams{ConvID: "a", Text: "hi"}); err == nil {
+			t.Fatal("a read-only engine queued a message")
+		}
+		reader.Shutdown()
+		eq(t, "the running engine still works", r.conn(), api.ConnConnected)
+		// A folder with nothing in it is said so, and not created.
+		empty := New(Options{Dir: filepath.Join(r.dir, "nothing-here"), Phone: gmfake.New(), Queue: api.NewQueue(), Log: zerolog.Nop(), ReadOnly: true})
+		if _, err := empty.Open(bg, api.OpenParams{}); api.CodeOf(err) != api.ErrNotFound {
+			t.Fatalf("got %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(r.dir, "nothing-here")); err == nil {
+			t.Fatal("a read-only open created the folder")
+		}
+	})
+}

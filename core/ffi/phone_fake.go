@@ -55,7 +55,7 @@ func newPhone(string, zerolog.Logger) gm.Client {
 			{ID: id, Name: name, FullName: name, Number: number, IsVisible: true},
 		}
 	}
-	p.AddChat(gm.Conversation{ID: "c1", Name: "Ada Lovelace", IsRCS: true, Pinned: true, LastMessageAt: now.Add(-5 * time.Minute), Participants: person("p1", "Ada Lovelace", "+15550100")})
+	p.AddChat(gm.Conversation{ID: "c1", Name: "Ada Lovelace", IsRCS: true, Pinned: true, LastMessageAt: now.Add(-10 * time.Second), Participants: person("p1", "Ada Lovelace", "+15550100")})
 	p.AddChat(gm.Conversation{ID: "c2", Name: "Book club", IsRCS: true, IsGroup: true, LastMessageAt: now.Add(-time.Hour), Participants: append(person("p2", "Grace Hopper", "+15550101"), gm.Participant{ID: "p3", Name: "Alan", FullName: "Alan Turing", Number: "+15550102", IsVisible: true})})
 	p.AddChat(gm.Conversation{ID: "c3", Name: "Pharmacy", LastMessageAt: now.Add(-26 * time.Hour), Participants: person("p4", "Pharmacy", "55512")})
 	p.AddChat(gm.Conversation{ID: "c4", Name: "Old landlord", IsRCS: true, Archived: true, LastMessageAt: now.Add(-90 * 24 * time.Hour), Participants: person("p5", "Old landlord", "+15550103")})
@@ -65,9 +65,12 @@ func newPhone(string, zerolog.Logger) gm.Client {
 			Timestamp: now.Add(-2*time.Hour - time.Duration(i)*time.Minute), Status: map[bool]gm.MessageStatus{true: gm.StatusRead, false: gm.StatusReceived}[i%3 == 0]})
 	}
 	p.AddMessages(
-		gm.Message{ConversationID: "c1", SenderID: "p1", Text: "Are we still on for Thursday?", Timestamp: now.Add(-7 * time.Minute)},
-		gm.Message{ConversationID: "c1", SenderID: "me", FromMe: true, Text: "Yes! 7 at the usual place", Status: gm.StatusDelivered, Timestamp: now.Add(-6 * time.Minute)},
-		gm.Message{ConversationID: "c1", SenderID: "p1", Timestamp: now.Add(-5 * time.Minute), Media: []gm.Media{{ID: "pic1", Key: []byte("k"), Name: "menu.png", MimeType: "image/png", Size: int64(len(pixel)), Width: 1, Height: 1}}},
+		// The first chat's messages are always "just now": a second start of
+		// the test app (after half a minute) finds them newer than anything
+		// it has announced, which is how a background wake-up is tried out.
+		gm.Message{ConversationID: "c1", SenderID: "p1", Text: "Are we still on for Thursday?", Timestamp: now.Add(-30 * time.Second)},
+		gm.Message{ConversationID: "c1", SenderID: "me", FromMe: true, Text: "Yes! 7 at the usual place", Status: gm.StatusDelivered, Timestamp: now.Add(-20 * time.Second)},
+		gm.Message{ConversationID: "c1", SenderID: "p1", Timestamp: now.Add(-10 * time.Second), Media: []gm.Media{{ID: "pic1", Key: []byte("k"), Name: "menu.png", MimeType: "image/png", Size: int64(len(pixel)), Width: 1, Height: 1}}},
 		gm.Message{ConversationID: "c2", SenderID: "p2", SenderName: "Grace Hopper", Text: "Next up: The Difference Engine", Timestamp: now.Add(-time.Hour)},
 		gm.Message{ConversationID: "c3", SenderID: "p4", Text: "Your prescription is ready for pickup.", Transport: "sms", Timestamp: now.Add(-26 * time.Hour)},
 		gm.Message{ConversationID: "c4", SenderID: "p5", Text: "Deposit returned. All the best!", Timestamp: now.Add(-90 * 24 * time.Hour)},

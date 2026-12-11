@@ -60,6 +60,31 @@ func Open(path string) (*DB, error) {
 	return d, nil
 }
 
+// OpenReadOnly opens an existing database for reading only, for looking at
+// the data of a kMessage that may be running. Nothing is created, migrated
+// or written; every write fails.
+func OpenReadOnly(path string) (*DB, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	r, err := sql.Open("sqlite3", dsn(path, true))
+	if err != nil {
+		return nil, err
+	}
+	r.SetMaxOpenConns(4)
+	d := &DB{w: r, r: r}
+	var v int
+	if err := r.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		r.Close()
+		return nil, err
+	}
+	if v != len(migrations) {
+		r.Close()
+		return nil, fmt.Errorf("the database has schema %d and this build reads %d: open it once with a matching kMessage", v, len(migrations))
+	}
+	return d, nil
+}
+
 func dsn(path string, readOnly bool) string {
 	q := url.Values{}
 	q.Set("_journal_mode", "WAL")
@@ -100,7 +125,7 @@ func (d *DB) Close() error {
 		return nil
 	}
 	var first error
-	if d.r != nil {
+	if d.r != nil && d.r != d.w {
 		first = d.r.Close()
 	}
 	if err := d.w.Close(); err != nil && first == nil {

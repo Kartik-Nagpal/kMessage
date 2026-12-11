@@ -32,10 +32,14 @@ type host struct {
 	q   *api.Queue
 }
 
-// startEngine opens the engine on -data. Offline: only what is stored is read.
+// startEngine opens the engine on -data. Offline: only what is stored is
+// read, without taking the data folder or writing to it, so it works beside
+// a running kMessage.
 func startEngine(ctx context.Context, log zerolog.Logger, offline bool, history ...bool) (*host, error) {
-	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
-		return nil, err
+	if !offline {
+		if err := os.MkdirAll(*dataDir, 0o700); err != nil {
+			return nil, err
+		}
 	}
 	signIn := *dataDir
 	if *sessionDir != "" {
@@ -46,7 +50,7 @@ func startEngine(ctx context.Context, log zerolog.Logger, offline bool, history 
 	core.Store.ReadOnly = *sessionDir != ""
 	h := &host{srv: api.NewServer(), q: api.NewQueue()}
 	h.eng = engine.New(engine.Options{
-		Dir: *dataDir, Phone: core, Queue: h.q, Log: log, Desktop: true, Offline: offline, Guest: *sessionDir != "", NoHistory: len(history) == 0 || !history[0],
+		Dir: *dataDir, Phone: core, Queue: h.q, Log: log, Desktop: true, ReadOnly: offline, Guest: *sessionDir != "", NoHistory: len(history) == 0 || !history[0],
 	})
 	h.eng.Register(h.srv)
 	if _, err := h.eng.Open(ctx, api.OpenParams{}); err != nil {

@@ -51,19 +51,24 @@ type Options struct {
 	Guest bool
 	// NoHistory: don't download history in the background.
 	NoHistory bool
+	// ReadOnly: look at the data of a kMessage that may be running. The
+	// data folder isn't taken, nothing is imported or written, and the phone
+	// is never contacted; only calls that read work.
+	ReadOnly bool
 }
 
 // Engine is one running kMessage on one data folder.
 type Engine struct {
-	dir     string
-	phone   gm.Client
-	q       *api.Queue
-	log     zerolog.Logger
-	desktop bool
-	offline bool
-	guest   bool
-	noHist  bool
-	policy  *slotPolicy
+	dir      string
+	phone    gm.Client
+	q        *api.Queue
+	log      zerolog.Logger
+	desktop  bool
+	offline  bool
+	guest    bool
+	noHist   bool
+	readOnly bool
+	policy   *slotPolicy
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -128,7 +133,7 @@ type Engine struct {
 func New(o Options) *Engine {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{
-		dir: o.Dir, phone: o.Phone, q: o.Queue, log: o.Log, desktop: o.Desktop, offline: o.Offline, guest: o.Guest, noHist: o.NoHistory,
+		dir: o.Dir, phone: o.Phone, q: o.Queue, log: o.Log, desktop: o.Desktop, offline: o.Offline || o.ReadOnly, guest: o.Guest, noHist: o.NoHistory, readOnly: o.ReadOnly,
 		ctx: ctx, cancel: cancel, conn: api.ConnDisconnected, inboxSignal: make(chan struct{}, 1),
 		flights: map[string]*flight{}, leftChecked: map[string]bool{}, typing: map[string]time.Time{},
 		loadingOlder: map[string]bool{}, startReached: map[string]bool{}, report: map[string]bool{},
@@ -174,6 +179,10 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 	if e.db != nil {
 		e.mu.Unlock()
 		return e.Status(), nil
+	}
+	if e.readOnly {
+		e.mu.Unlock()
+		return e.openReadOnly(ctx)
 	}
 	if e.lock == nil {
 		l, err := lock.Acquire(e.dir)
@@ -269,6 +278,25 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 	return e.Status(), nil
 }
 
+// openReadOnly opens what is stored without touching it.
+func (e *Engine) openReadOnly(ctx context.Context) (api.Status, error) {
+	d, err := db.OpenReadOnly(filepath.Join(e.dir, importer.NewName))
+	if errors.Is(err, os.ErrNotExist) {
+		return api.Status{}, api.Errorf(api.ErrNotFound, "Nothing is stored in this data folder yet.")
+	} else if err != nil {
+		return api.Status{}, err
+	}
+	max, _ := d.MaxRev(ctx)
+	unread, _ := d.UnreadCount(ctx)
+	e.mu.Lock()
+	e.db = d
+	e.committed, e.unread, e.started = max, unread, time.Now()
+	e.phoneRCS = loadPhoneRCS(ctx, d)
+	e.settings = loadSettings(ctx, d)
+	e.mu.Unlock()
+	return e.Status(), nil
+}
+
 func (e *Engine) setImport(p api.ImportProgress) {
 	e.mu.Lock()
 	e.imp = p
@@ -293,7 +321,7 @@ func (e *Engine) Shutdown() {
 	e.mu.Lock()
 	d, l := e.db, e.lock
 	e.mu.Unlock()
-	if d != nil {
+	if d != nil && !e.readOnly {
 		e.phone.OnEvent(func(gm.Event) {})
 		e.phone.Disconnect()
 	}
@@ -302,7 +330,9 @@ func (e *Engine) Shutdown() {
 	e.db, e.lock = nil, nil
 	e.mu.Unlock()
 	d.Close()
-	l.Release()
+	if l != nil {
+		l.Release()
+	}
 }
 
 // Status is the app's state apart from chats.
