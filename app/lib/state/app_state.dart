@@ -418,7 +418,12 @@ class AppState extends ChangeNotifier {
     try {
       await core.call('setArchived', {'convId': id, 'archived': archived});
       final c = _convs[id];
-      if (c != null) _convs[id] = Conversation({...c.json, 'archived': archived});
+      if (c != null) {
+        // Saved here, not left to the phone's update: if that is missed, the
+        // chat would be back in its old folder after a restart.
+        final moved = _convs[id] = Conversation({...c.json, 'archived': archived});
+        db.upsertConversations([moved]);
+      }
       if (archived && selectedId == id && !showArchived) selectedId = null;
       notifyListeners();
     } on KcoreException catch (e) {
@@ -1141,16 +1146,64 @@ class AppState extends ChangeNotifier {
   /// passed straight to the core and not kept here.
   Future<void> pairWithCookies(Map<String, String> cookies) => _pair(cookies);
 
+  /// Google ended this device's session (signed out, cookies expired, the
+  /// pairing removed on the phone), as opposed to never having paired. The
+  /// pairing screen then says so. Everything local is kept: chats, drafts,
+  /// unsent and scheduled messages.
+  bool signedOut = false;
+
+  /// Tells the user once per sign-out; swapped out in tests.
+  @visibleForTesting
+  Future<void> Function() notifySignedOut = Notifier.instance.showSignedOut;
+  @visibleForTesting
+  Future<void> Function() dismissSignedOut = Notifier.instance.dismissSignedOut;
+
+  /// Present while signed out. Android's notification listener reads it too
+  /// (GmListener.paired), so it stops waking kMessage for every message and
+  /// leaves Google Messages' own notifications alone until you sign in again.
+  File get _signedOutMarker => File(p.join(dataDir, 'needs_reauth'));
+
+  void _onSignedOut() {
+    signedOut = true;
+    if (_signedOutMarker.existsSync()) return; // already told (an earlier run)
+    try {
+      _signedOutMarker.createSync(recursive: true);
+    } on FileSystemException catch (e) {
+      debugPrint('sign-out marker: $e');
+    }
+    notifySignedOut();
+  }
+
+  void _clearSignedOut() {
+    final wasOut = signedOut || _signedOutMarker.existsSync();
+    signedOut = false;
+    if (!wasOut) return;
+    try {
+      if (_signedOutMarker.existsSync()) _signedOutMarker.deleteSync();
+    } on FileSystemException catch (e) {
+      debugPrint('sign-out marker: $e');
+    }
+    dismissSignedOut();
+  }
+
+  /// Debug builds only (Settings → Account): acts as if Google had just
+  /// signed this device out, to try the recovery without losing the session.
+  void simulateSignOut() =>
+      _onEvent({'kind': 'state', 'state': 'reauth_required', 'detail': 'simulated sign-out'});
+
   Future<void> _pair(Object? cookies) async {
     pairEmoji = null;
     lastError = null;
     notifyListeners();
     try {
       await core.call('pair', {'cookies': cookies});
+      final again = signedOut;
       hasSession = true;
       pairEmoji = null;
+      _clearSignedOut();
       notifyListeners();
-      unawaited(_refreshWhenConnected());
+      // Signed in again: also notify for what arrived while signed out.
+      unawaited(_refreshWhenConnected().then((_) => again ? catchUp() : null));
     } on KcoreException catch (e) {
       pairEmoji = null;
       _error(e);
@@ -1706,7 +1759,12 @@ class AppState extends ChangeNotifier {
           _runDeferred();
         }
         connDetail = e['detail'] as String? ?? '';
-        if (conn == ConnState.reauthRequired) hasSession = false;
+        if (conn == ConnState.reauthRequired) {
+          hasSession = false;
+          _onSignedOut();
+        } else if (conn == ConnState.connected) {
+          _clearSignedOut(); // also when it was re-paired some other way (kcli)
+        }
       case 'pair_emoji':
         pairEmoji = e['detail'] as String?;
       case 'conversation':

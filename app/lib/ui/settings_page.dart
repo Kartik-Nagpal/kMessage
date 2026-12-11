@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 
 import '../services/android_bridge.dart';
 import '../services/desktop_shell.dart';
@@ -246,6 +247,17 @@ class _SettingsPageState extends State<SettingsPage> {
                       title: const Text('Connection'),
                       additionalInfo: Text(s.conn.name),
                     ),
+                    if (kDebugMode)
+                      CupertinoListTile(
+                        key: const ValueKey('simulate-sign-out'),
+                        title: const Text('Simulate sign-out'),
+                        subtitle: const Text('Debug builds only. Restart kMessage to undo.'),
+                        trailing: const Icon(CupertinoIcons.chevron_forward, size: 16),
+                        onTap: () {
+                          Navigator.of(context).maybePop();
+                          s.simulateSignOut();
+                        },
+                      ),
                     CupertinoListTile(
                       title: const Text('Pins'),
                       additionalInfo: Text('${s.pinnedConversations.length} / 9'),

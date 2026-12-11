@@ -322,6 +322,18 @@ one seen notify once each, even across restarts. Data lives in the app's private
 
 **History download** runs only on Wi-Fi while charging; Settings shows why it is waiting.
 
+**Signed out by Google** (the Google sign-in expired, or the pairing was removed in Google
+Messages): kMessage shows one notification ("kMessage was signed out"), and the window shows
+**Signed out of Google Messages** with the Sign in button. Signing in again with the same account
+reconnects without the emoji step; chats, drafts, and unsent and scheduled messages are kept, and
+anything that arrived meanwhile is fetched and notified. A message that didn't go out stays on
+**Not Delivered** for Try Again (it isn't resent by itself), and scheduled messages more than
+10 minutes overdue wait for Send Now / Discard. While signed out on Android, kMessage stops
+waking for Google Messages' notifications and leaves them alone, so you still see new messages
+there. The same applies on a computer, where the notification brings up the window; the sign-in
+window never opens by itself. (Debug builds have Settings → Account → Simulate sign-out to try
+this; restarting kMessage undoes it.)
+
 **Not yet confirmed on a real device**: the wake-up path (2) in practice — a test message sent to
 yourself didn't produce a Google Messages notification, so it hasn't fired yet (logcat tag
 `kmessage-listener` shows it) — and whether Samsung's battery management closes the live

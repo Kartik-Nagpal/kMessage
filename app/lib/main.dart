@@ -76,6 +76,8 @@ final _navigator = GlobalKey<NavigatorState>();
 void _openChat(AppState state, String convId) {
   DesktopShell.instance?.show();
   _navigator.currentState?.popUntil((r) => r.isFirst);
+  // "kMessage was signed out": the window now shows the sign-in screen.
+  if (convId == Notifier.signedOutPayload) return;
   state.select(convId);
 }
 

@@ -93,6 +93,18 @@ void main() {
     expect(s.selectedId, 'a2');
   });
 
+  test('an archived chat stays archived after a restart, without the phone\'s update', () async {
+    final core = FakeCore();
+    final s = AppState(core, db, hasSession: false, dataDir: dir.path);
+    await s.setArchived('inbox1', true);
+    expect(s.conversations, isEmpty);
+    // The phone's "conversation changed" update never came (another device
+    // held Google's slot); the next run reads the cache.
+    final reloaded = AppState(core, db, hasSession: false, dataDir: dir.path);
+    expect(reloaded.conversations, isEmpty);
+    expect(reloaded.archivedConversations.map((c) => c.id), ['inbox1']);
+  });
+
   testWidgets('sidebar opens the Archived view, offers Unarchive, and goes back', (t) async {
     final core = FakeCore();
     final s = AppState(core, db, hasSession: false, dataDir: dir.path);

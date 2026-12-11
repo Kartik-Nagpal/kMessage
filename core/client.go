@@ -299,8 +299,13 @@ func (c *Core) tryReauth(ctx, connCtx context.Context, ad *libgm.AuthData, cooki
 		return false
 	}
 	c.mu.Lock()
+	old := c.cli
 	c.cli = cli
 	c.mu.Unlock()
+	if old != nil {
+		// The signed-out client would otherwise keep polling beside the new one.
+		old.Disconnect()
+	}
 	if err := cli.Connect(connCtx); err != nil {
 		c.Log.Warn().Err(err).Msg("Re-auth: connect failed; full pairing")
 		return false
@@ -357,13 +362,21 @@ func (c *Core) saveSession() {
 	c.emit(Event{Kind: EvSessionSaved})
 }
 
-func (c *Core) classifyFatal(err error) {
-	if errors.Is(err, events.ErrRequestedEntityNotFound) || errors.Is(err, libgm.ErrNoCookies) {
-		c.setState(StateReauthRequired, err.Error())
-		return
+// isReauthError reports whether err means Google no longer accepts this
+// session (signed out, cookies expired, pairing removed), so only signing in
+// again helps. Anything else is worth retrying.
+func isReauthError(err error) bool {
+	if errors.Is(err, events.ErrRequestedEntityNotFound) || errors.Is(err, libgm.ErrNoCookies) ||
+		errors.Is(err, events.ErrInvalidCredentials) {
+		return true
 	}
 	var httpErr events.HTTPError
-	if errors.As(err, &httpErr) && (httpErr.Resp != nil && (httpErr.Resp.StatusCode == 401 || httpErr.Resp.StatusCode == 403)) {
+	return errors.As(err, &httpErr) && httpErr.Resp != nil &&
+		(httpErr.Resp.StatusCode == 401 || httpErr.Resp.StatusCode == 403)
+}
+
+func (c *Core) classifyFatal(err error) {
+	if isReauthError(err) {
 		c.setState(StateReauthRequired, err.Error())
 		return
 	}

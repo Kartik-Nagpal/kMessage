@@ -63,12 +63,15 @@ class _PairingScreenState extends State<PairingScreen> {
             children: [
               const Icon(CupertinoIcons.chat_bubble_2_fill, size: 64, color: KColors.rcsBlue),
               const SizedBox(height: 12),
-              Text('Pair with Google Messages',
+              Text(s.signedOut ? 'Signed out of Google Messages' : 'Pair with Google Messages',
                   textAlign: TextAlign.center, style: KText.title(context).copyWith(fontSize: 22)),
               const SizedBox(height: 8),
               Text(
-                'On your phone: Google Messages → Device pairing → pair with Google account.\n'
-                'Then sign in here with the same Google account.',
+                s.signedOut
+                    ? 'Google signed this device out. Sign in again with the same Google account.\n'
+                        'Your chats, drafts, and unsent and scheduled messages are kept.'
+                    : 'On your phone: Google Messages → Device pairing → pair with Google account.\n'
+                        'Then sign in here with the same Google account.',
                 textAlign: TextAlign.center,
                 style: KText.secondary(context),
               ),

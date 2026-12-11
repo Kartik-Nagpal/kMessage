@@ -2,11 +2,15 @@ package kcore
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/rs/zerolog"
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/events"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 )
 
@@ -229,5 +233,30 @@ func TestConvertSettings(t *testing.T) {
 	// A settings message without the RCS part says nothing about them.
 	if s := convertSettings(&gmproto.Settings{}); s.HasRCS {
 		t.Fatalf("no RCS part: %+v", s)
+	}
+}
+
+func TestIsReauthError(t *testing.T) {
+	status := func(code int) error {
+		return events.HTTPError{Action: "polling", Resp: &http.Response{StatusCode: code}}
+	}
+	for _, c := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"unpaired", events.ErrRequestedEntityNotFound, true},
+		{"signed out", events.ErrInvalidCredentials, true},
+		{"signed out, wrapped", fmt.Errorf("refresh: %w", events.ErrInvalidCredentials), true},
+		{"no cookies", libgm.ErrNoCookies, true},
+		{"401", status(401), true},
+		{"403", status(403), true},
+		// Worth retrying: the session itself is fine.
+		{"500", status(500), false},
+		{"network", errors.New("dial tcp: i/o timeout"), false},
+	} {
+		if got := isReauthError(c.err); got != c.want {
+			t.Errorf("%s: isReauthError = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
