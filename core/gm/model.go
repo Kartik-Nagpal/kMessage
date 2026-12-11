@@ -1,4 +1,4 @@
-package kcore
+package gm
 
 import (
 	"strings"
@@ -30,6 +30,7 @@ type Conversation struct {
 	Unread         bool          `json:"unread"`
 	Pinned         bool          `json:"pinned"` // Google-side pin (read-only); seeds local pins
 	Archived       bool          `json:"archived"`
+	Muted          bool          `json:"muted,omitempty"`   // Hide Alerts, as the phone reports it
 	Blocked        bool          `json:"blocked,omitempty"` // in the phone's spam/blocked folder
 	Deleted        bool          `json:"deleted,omitempty"`
 	ReadOnly       bool          `json:"readOnly,omitempty"`
@@ -98,15 +99,16 @@ type Message struct {
 
 func convertConversation(c *gmproto.Conversation) *Conversation {
 	out := &Conversation{
-		ID:             c.GetConversationID(),
+		ID:             conversationID(c),
 		Name:           c.GetName(),
 		IsGroup:        c.GetIsGroupChat(),
 		IsRCS:          c.GetType() == gmproto.ConversationType_RCS,
 		Unread:         c.GetUnread(),
+		Muted:          conversationMuted(c),
 		Pinned:         c.GetPinned(),
 		Archived:       isArchived(c.GetStatus()),
 		Blocked:        c.GetStatus() == gmproto.ConversationStatus_SPAM_FOLDER || c.GetStatus() == gmproto.ConversationStatus_BLOCKED_FOLDER,
-		Deleted:        c.GetStatus() == gmproto.ConversationStatus_DELETED,
+		Deleted:        isDeleted(c.GetStatus()),
 		ReadOnly:       c.GetReadOnly(),
 		LastMessageAt:  time.UnixMicro(c.GetLastMessageTimestamp()),
 		LastMessageID:  c.GetLatestMessageID(),
@@ -130,6 +132,22 @@ func convertConversation(c *gmproto.Conversation) *Conversation {
 		})
 	}
 	return out
+}
+
+// conversationID is the conversation's id. Pushed updates for some chats
+// (SMS short codes were the ones seen) leave the usual field empty and carry
+// the id only in a second place, which is where the web client falls back to.
+func conversationID(c *gmproto.Conversation) string {
+	if id := c.GetConversationID(); id != "" {
+		return id
+	}
+	return c.GetSomeKindOfGroupID().GetConversationID()
+}
+
+// isDeleted: a chat deleted on a phone with a trash folder is pushed as
+// "in the trash", not "deleted".
+func isDeleted(st gmproto.ConversationStatus) bool {
+	return st == gmproto.ConversationStatus_DELETED || st == gmproto.ConversationStatus_TRASH_FOLDER
 }
 
 func convertStatus(s gmproto.MessageStatusType) MessageStatus {

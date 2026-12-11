@@ -1,6 +1,6 @@
 //go:build (linux && !android) || windows
 
-package kcore
+package gm
 
 import (
 	"os"

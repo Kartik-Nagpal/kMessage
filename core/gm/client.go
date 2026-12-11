@@ -1,6 +1,6 @@
 // Package kcore wraps libgm (the Google Messages for Web protocol) behind a
 // small, stable API that both the kcli dev tool and the Flutter app use.
-package kcore
+package gm
 
 import (
 	"context"
@@ -42,6 +42,10 @@ const (
 	EvSessionSaved EventKind = "session_saved"
 	EvAlert        EventKind = "alert"
 	EvPairEmoji    EventKind = "pair_emoji"
+	// EvThrottle: the phone announced that it is holding pushes back
+	// (Throttled true) or has stopped doing so. While it is, asking is the
+	// only way to see new messages promptly.
+	EvThrottle EventKind = "throttle"
 )
 
 type Typing struct {
@@ -97,6 +101,7 @@ type Event struct {
 	Typing       *Typing       `json:"typing,omitempty"`
 	Settings     *Settings     `json:"settings,omitempty"`
 	IsOld        bool          `json:"isOld,omitempty"` // replayed history on (re)connect
+	Throttled    bool          `json:"throttled,omitempty"`
 }
 
 type Core struct {
@@ -493,6 +498,11 @@ func (c *Core) handleAlert(evt *gmproto.UserAlertEvent) {
 		}
 	case gmproto.AlertType_BROWSER_ACTIVE:
 		c.setState(StateConnected, "browser active")
+	case gmproto.AlertType_PUSH_THROTTLING, gmproto.AlertType_PUSH_THROTTLE_STARTED,
+		gmproto.AlertType_PUSH_THROTTLE_STARTED_IN_DARK_LAUNCH, gmproto.AlertType_PUSH_THROTTLING_IN_DARK_LAUNCH:
+		c.emit(Event{Kind: EvThrottle, Throttled: true, Detail: t.String()})
+	case gmproto.AlertType_PUSH_THROTTLE_ENDED, gmproto.AlertType_PUSH_THROTTLE_ENDED_IN_DARK_LAUNCH:
+		c.emit(Event{Kind: EvThrottle, Detail: t.String()})
 	default:
 		c.emit(Event{Kind: EvAlert, Detail: t.String()})
 	}

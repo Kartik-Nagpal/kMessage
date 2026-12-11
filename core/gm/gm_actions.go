@@ -1,4 +1,4 @@
-package kcore
+package gm
 
 import (
 	"google.golang.org/protobuf/encoding/protowire"

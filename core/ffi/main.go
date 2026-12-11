@@ -38,9 +38,9 @@ import (
 
 	"github.com/rs/zerolog"
 
-	kcore "kmessage/core"
 	"kmessage/core/api"
 	"kmessage/core/db"
+	kcore "kmessage/core/gm"
 )
 
 var (

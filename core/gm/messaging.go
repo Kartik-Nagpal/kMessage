@@ -1,4 +1,4 @@
-package kcore
+package gm
 
 import (
 	"context"
@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"go.mau.fi/mautrix-gmessages/pkg/libgm"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/util"
 )
@@ -332,20 +333,13 @@ func (c *Core) updateConversation(ctx context.Context, convID string, data *gmpr
 	return nil
 }
 
-// The conversation actions messages.google.com sends for Archive and
-// Unarchive (read from its script, 2026-12; libgm's enum doesn't name them).
-const (
-	actionUnarchive gmproto.ConversationActionStatus = 3
-	actionArchive   gmproto.ConversationActionStatus = 4
-)
-
 // archiveRequest is what the web client sends: the action and the
 // conversation, nothing else. (Setting the conversation's status field
 // instead, as this did before, is answered "success" and changes nothing.)
 func archiveRequest(convID string, archived bool) *gmproto.UpdateConversationRequest {
-	action := actionUnarchive
+	action := ActionUnarchive
 	if archived {
-		action = actionArchive
+		action = ActionArchive
 	}
 	return &gmproto.UpdateConversationRequest{ConversationID: convID, Action: action}
 }
@@ -358,47 +352,75 @@ func (c *Core) SetArchived(ctx context.Context, convID string, archived bool) er
 	if err != nil {
 		return err
 	}
-	resp, err := cli.UpdateConversation(ctx, archiveRequest(convID, archived))
+	what := "unarchive"
+	if archived {
+		what = "archive"
+	}
+	return c.actionVerified(ctx, cli, archiveRequest(convID, archived), what,
+		func(raw *gmproto.Conversation) bool { return isArchived(raw.GetStatus()) == archived })
+}
+
+// readBackWaits is when the conversation is read back after an action. The
+// change usually shows within a second; once it took longer than three.
+var readBackWaits = []time.Duration{300 * time.Millisecond, time.Second, 2 * time.Second, 3 * time.Second}
+
+// actionVerified sends a conversation action and reads the conversation back
+// until done reports that it took effect. The phone answers "success" to
+// anything, so the answer alone proves nothing.
+func (c *Core) actionVerified(ctx context.Context, cli *libgm.Client, req *gmproto.UpdateConversationRequest, what string, done func(*gmproto.Conversation) bool) error {
+	resp, err := cli.UpdateConversation(ctx, req)
 	if err != nil {
 		return err
 	}
 	if !resp.GetSuccess() {
 		return errors.New("update rejected by phone")
 	}
-	// Applied a moment after the answer.
-	for _, wait := range []time.Duration{300 * time.Millisecond, time.Second, 2 * time.Second} {
+	for _, wait := range readBackWaits {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(wait):
 		}
-		raw, err := cli.GetConversation(ctx, convID)
+		raw, err := cli.GetConversation(ctx, req.GetConversationID())
 		if err != nil {
-			return nil // moved as far as we know; the check itself failed
+			return nil // done as far as we know; the check itself failed
 		}
-		if isArchived(raw.GetStatus()) == archived {
+		if done(raw) {
 			c.cacheConversation(raw)
 			return nil
 		}
 	}
-	if archived {
-		return errors.New("the phone didn't archive the conversation")
-	}
-	return errors.New("the phone didn't unarchive the conversation")
+	return fmt.Errorf("the phone didn't %s the conversation", what)
 }
 
 func isArchived(st gmproto.ConversationStatus) bool {
 	return st == gmproto.ConversationStatus_ARCHIVED || st == gmproto.ConversationStatus_KEEP_ARCHIVED
 }
 
+// SetMuted turns Hide Alerts on or off on the phone (conversation actions 5
+// and 6, as the web client does) and checks that it took.
 func (c *Core) SetMuted(ctx context.Context, convID string, muted bool) error {
-	m := gmproto.ConversationMuteStatus_UNMUTE
-	if muted {
-		m = gmproto.ConversationMuteStatus_MUTE
+	cli, err := c.client()
+	if err != nil {
+		return err
 	}
-	return c.updateConversation(ctx, convID, &gmproto.UpdateConversationData{
-		Data: &gmproto.UpdateConversationData_Mute{Mute: m},
-	}, gmproto.ConversationActionStatus_UNKNOWN_ACTION_STATUS)
+	what := "unmute"
+	if muted {
+		what = "mute"
+	}
+	return c.actionVerified(ctx, cli, muteRequest(convID, muted), what,
+		func(raw *gmproto.Conversation) bool { return conversationMuted(raw) == muted })
+}
+
+// MarkUnread marks a conversation unread on the phone (action 14). Reading
+// it again is an ordinary MarkRead of its newest message.
+func (c *Core) MarkUnread(ctx context.Context, convID string) error {
+	cli, err := c.client()
+	if err != nil {
+		return err
+	}
+	return c.actionVerified(ctx, cli, markUnreadRequest(convID), "mark unread",
+		func(raw *gmproto.Conversation) bool { return raw.GetUnread() })
 }
 
 // DeleteConversation deletes a whole conversation on the phone. For 1:1 chats

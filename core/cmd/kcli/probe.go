@@ -28,7 +28,7 @@ import (
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/events"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 
-	kcore "kmessage/core"
+	kcore "kmessage/core/gm"
 	"kmessage/core/gmraw"
 )
 

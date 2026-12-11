@@ -1,4 +1,4 @@
-package kcore
+package gm
 
 import (
 	"crypto/aes"

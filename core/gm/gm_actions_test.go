@@ -1,4 +1,4 @@
-package kcore
+package gm
 
 import (
 	"testing"
@@ -45,5 +45,31 @@ func TestConversationMuted(t *testing.T) {
 	}
 	if !conversationMuted(&muted) || !muted.GetPinned() {
 		t.Errorf("muted=%v pinned=%v", conversationMuted(&muted), muted.GetPinned())
+	}
+}
+
+// Findings from the protocol survey that change how a pushed conversation is
+// read (docs/protocol-notes.md).
+func TestConvertConversationSurveyFindings(t *testing.T) {
+	// Some pushed updates carry the id only in the second place.
+	c := convertConversation(&gmproto.Conversation{
+		SomeKindOfGroupID: &gmproto.SomeKindOfGroupID{ConversationID: "c-31"},
+		Status:            gmproto.ConversationStatus_TRASH_FOLDER,
+	})
+	if c.ID != "c-31" {
+		t.Errorf("id fallback: got %q", c.ID)
+	}
+	// A chat deleted on a phone with a trash folder arrives as "in the trash".
+	if !c.Deleted {
+		t.Error("a chat in the trash folder should count as deleted")
+	}
+	if c := convertConversation(&gmproto.Conversation{ConversationID: "c1", SomeKindOfGroupID: &gmproto.SomeKindOfGroupID{ConversationID: "other"}}); c.ID != "c1" || c.Deleted || c.Muted {
+		t.Errorf("the usual id wins and nothing else is set: %+v", c)
+	}
+	// Mute is reported in field 7, which libgm doesn't define.
+	muted := &gmproto.Conversation{ConversationID: "c1"}
+	muted.ProtoReflect().SetUnknown(protowire.AppendVarint(protowire.AppendTag(nil, ConvFieldMuted, protowire.VarintType), 1))
+	if !convertConversation(muted).Muted {
+		t.Error("field 7 = 1 should read as muted")
 	}
 }
