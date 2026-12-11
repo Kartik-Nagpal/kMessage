@@ -64,11 +64,14 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache-dependency-path: core/go.sum
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
+      # Not subosito/flutter-action here: its setup script needs unzip, which
+      # the Windows runner's bash doesn't have.
+      - name: Flutter
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch $env:FLUTTER_VERSION https://github.com/flutter/flutter.git "$env:RUNNER_TEMP\flutter"
+          "$env:RUNNER_TEMP\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$env:RUNNER_TEMP\flutter\bin\flutter.bat" --version
       - name: Build dependencies
         run: |
           sudo apt-get update
@@ -81,6 +84,11 @@ jobs:
       - name: Test
         working-directory: app
         run: flutter test
+      - name: Test against the real core
+        working-directory: app
+        run: |
+          ../core/build.sh lib "$RUNNER_TEMP/libkcore.so"
+          KCORE_LIB="$RUNNER_TEMP/libkcore.so" flutter test test/integration
       - name: Build
         working-directory: app
         run: flutter build linux --release -t lib/main_$VARIANT.dart --dart-define=KM_VARIANT=$VARIANT
@@ -111,6 +119,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+          cache: gradle
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -120,7 +129,15 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
       - name: Build (debug-signed)
         working-directory: app
-        run: flutter build apk --debug --target-platform android-arm64 -t lib/main_$VARIANT.dart --dart-define=KM_VARIANT=$VARIANT
+        # Maven Central sometimes answers "429 Too Many Requests" to shared
+        # runners; what was downloaded is kept, so a retry picks up from there.
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --debug --target-platform android-arm64 -t lib/main_$VARIANT.dart --dart-define=KM_VARIANT=$VARIANT && exit 0
+            echo "::warning::build attempt $attempt failed; retrying in 60 s"
+            sleep 60
+          done
+          exit 1
       - name: Name the APK
         run: mkdir -p out && cp app/build/app/outputs/flutter-apk/app-debug.apk out/kMessage-${GITHUB_SHA::7}-android-$VARIANT-debug.apk
       - uses: actions/upload-artifact@v7

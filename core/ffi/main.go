@@ -1,14 +1,19 @@
 // Package main builds libkcore, the C ABI the Flutter app loads via dart:ffi.
 //
-// The ABI is deliberately tiny and JSON-based so the Dart side needs no codegen:
+// The ABI is four functions that exchange JSON:
 //
-//	char* kcore_init(char* dataDir, char* logLevel)  -> {"ok":true,"result":{"hasSession":bool}}
-//	char* kcore_call(char* requestJSON)              -> {"ok":bool,"result":any,"error":string}
-//	char* kcore_next_event(int timeoutMs)            -> event JSON, or NULL on timeout
+//	char* kcore_init(char* dataDir, char* logLevel)  -> {"ok":true,"result":{"hasSession":bool,"dataDir":string}}
+//	char* kcore_call(char* requestJSON)              -> api.Response
+//	char* kcore_next_event(int timeoutMs)            -> api.Event, or NULL on timeout
 //	void  kcore_free(char*)
 //
-// kcore_call and kcore_next_event block, so Dart invokes them from background
-// isolates. Requests look like {"method":"sendText","params":{...}}.
+// Requests look like {"method":"chatList","params":{...}}. What can be
+// called, and every type involved, is declared in package api; the Dart side
+// is generated from it. A call never blocks for long: slow ones answer
+// {"pending": id} and finish as an event (see api.Server).
+//
+// While the rebuild is in progress, methods the engine doesn't serve yet fall
+// through to the old stateless dispatch below (removed at cutover).
 //
 // Build: go build -buildmode=c-shared -o libkcore.so ./ffi
 package main
@@ -34,13 +39,15 @@ import (
 	"github.com/rs/zerolog"
 
 	kcore "kmessage/core"
+	"kmessage/core/api"
 	"kmessage/core/db"
 )
 
 var (
 	mu       sync.Mutex
 	core     *kcore.Core
-	events   = make(chan []byte, 4096)
+	server   = api.NewServer()
+	queue    = api.NewQueue()
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
 	dataPath string
@@ -62,18 +69,10 @@ func cjson(v any) *C.char {
 	return C.CString(string(b))
 }
 
-func push(v any) {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return
-	}
-	select {
-	case events <- b:
-	default:
-		// UI isn't draining; drop rather than block libgm's event loop.
-		core.Log.Warn().Msg("event queue full; dropping event")
-	}
-}
+// push took the old core's events to the app. Nothing reads them now: the
+// engine reports changes through queue instead. Kept so the old dispatch
+// below still compiles until it is deleted.
+func push(any) {}
 
 //export kcore_init
 func kcore_init(cDataDir, cLevel *C.char) *C.char {
@@ -108,6 +107,9 @@ func kcore_init(cDataDir, cLevel *C.char) *C.char {
 	core.Store.Keys = kcore.OSKeySource(dataDir)
 	core.OnEvent(func(e kcore.Event) { push(e) })
 	bgCtx, bgCancel = context.WithCancel(context.Background())
+	server.Base = bgCtx
+	server.Emit = queue.Push
+	registerHandlers()
 	return cjson(response{OK: true, Result: map[string]any{"hasSession": core.HasSession(), "dataDir": dataDir}})
 }
 
@@ -116,12 +118,23 @@ func kcore_free(p *C.char) { C.free(unsafe.Pointer(p)) }
 
 //export kcore_next_event
 func kcore_next_event(timeoutMs C.int) *C.char {
-	select {
-	case b := <-events:
-		return C.CString(string(b))
-	case <-time.After(time.Duration(timeoutMs) * time.Millisecond):
+	e, ok := queue.Next(time.Duration(timeoutMs) * time.Millisecond)
+	if !ok {
 		return nil
 	}
+	return cjson(e)
+}
+
+// registerHandlers connects the calls declared in package api to the code
+// that serves them.
+func registerHandlers() {
+	api.Handle(server, "selfCheck", func(context.Context, api.None) (api.BuildInfo, error) {
+		v, err := db.SelfCheck(dataPath)
+		if err != nil {
+			return api.BuildInfo{}, err
+		}
+		return api.BuildInfo{SQLite: v, Go: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH}, nil
+	})
 }
 
 //export kcore_call
@@ -140,6 +153,9 @@ func kcore_call(cReq *C.char) (out *C.char) {
 	}
 	if err := json.Unmarshal([]byte(C.GoString(cReq)), &req); err != nil {
 		return cjson(response{Error: "bad request: " + err.Error()})
+	}
+	if server.Serves(req.Method) {
+		return cjson(server.Call(bgCtx, req.Method, req.Params))
 	}
 	res, err := dispatch(req.Method, req.Params)
 	if err != nil {
@@ -204,14 +220,6 @@ func dispatch(method string, raw json.RawMessage) (any, error) {
 		return map[string]any{
 			"state": core.State(), "hasSession": core.HasSession(), "sessionStorage": core.Store.Storage(),
 		}, nil
-
-	case "selfCheck":
-		// Proves this build's SQLite has full-text search (see db.SelfCheck).
-		v, err := db.SelfCheck(dataPath)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"sqlite": v, "go": runtime.Version(), "os": runtime.GOOS, "arch": runtime.GOARCH}, nil
 
 	case "sessionKey":
 		key, err := base64.StdEncoding.DecodeString(p.Key)

@@ -1,16 +1,9 @@
-// Dart side of libkcore (see core/ffi/main.go). The ABI is four C functions
-// that exchange JSON strings. Blocking calls run on short-lived background
-// isolates; a dedicated isolate long-polls kcore_next_event and forwards
-// events to the UI isolate.
-
-import 'dart:async';
-import 'dart:convert';
+// The four C functions of libkcore (see core/ffi/main.go), and where the
+// library is found. Everything above this file speaks JSON strings.
 import 'dart:ffi';
 import 'dart:io';
-import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 typedef _InitC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>);
@@ -20,17 +13,9 @@ typedef _NextDart = Pointer<Utf8> Function(int);
 typedef _FreeC = Void Function(Pointer<Utf8>);
 typedef _FreeDart = void Function(Pointer<Utf8>);
 
-class KcoreException implements Exception {
-  KcoreException(this.method, this.message);
-  final String method;
-  final String message;
-  @override
-  String toString() => 'kcore.$method: $message';
-}
-
 /// Resolves the shared library: $KCORE_LIB, then next to the executable
 /// (bundle/lib/libkcore.so on Linux, kcore.dll on Windows).
-String _libPath() {
+String kcoreLibraryPath() {
   final env = Platform.environment['KCORE_LIB'];
   if (env != null && env.isNotEmpty) return env;
   final exeDir = File(Platform.resolvedExecutable).parent.path;
@@ -39,96 +24,56 @@ String _libPath() {
   return 'libkcore.so'; // Android: loaded from the APK's jniLibs by name
 }
 
-/// Per-isolate bindings (each isolate must look up symbols itself; the OS
-/// returns the same already-loaded library).
-class _Bindings {
-  _Bindings._(DynamicLibrary lib)
-      : init = lib.lookupFunction<_InitC, _InitC>('kcore_init'),
-        call = lib.lookupFunction<_CallC, _CallC>('kcore_call'),
-        next = lib.lookupFunction<_NextC, _NextDart>('kcore_next_event'),
-        free = lib.lookupFunction<_FreeC, _FreeDart>('kcore_free');
+/// The library's functions. Each isolate looks the symbols up itself; the
+/// operating system hands every isolate the same loaded library.
+class KcoreLibrary {
+  KcoreLibrary._(DynamicLibrary lib)
+      : _init = lib.lookupFunction<_InitC, _InitC>('kcore_init'),
+        _call = lib.lookupFunction<_CallC, _CallC>('kcore_call'),
+        _next = lib.lookupFunction<_NextC, _NextDart>('kcore_next_event'),
+        _free = lib.lookupFunction<_FreeC, _FreeDart>('kcore_free');
 
-  static _Bindings? _instance;
-  static _Bindings get I => _instance ??= _Bindings._(DynamicLibrary.open(_libPath()));
+  static KcoreLibrary? _instance;
+  static KcoreLibrary get instance => _instance ??= KcoreLibrary._(DynamicLibrary.open(kcoreLibraryPath()));
 
-  final _InitC init;
-  final _CallC call;
-  final _NextDart next;
-  final _FreeDart free;
+  final _InitC _init;
+  final _CallC _call;
+  final _NextDart _next;
+  final _FreeDart _free;
 
-  String take(Pointer<Utf8> ptr) {
+  String _take(Pointer<Utf8> ptr) {
     try {
       return ptr.toDartString();
     } finally {
-      free(ptr);
+      _free(ptr);
     }
   }
-}
 
-String _callSync(String request) {
-  final b = _Bindings.I;
-  final req = request.toNativeUtf8();
-  try {
-    return b.take(b.call(req));
-  } finally {
-    malloc.free(req);
-  }
-}
-
-void _eventLoop(SendPort out) {
-  final b = _Bindings.I;
-  while (true) {
-    final ptr = b.next(1000);
-    if (ptr == nullptr) continue;
-    out.send(b.take(ptr));
-  }
-}
-
-class Kcore {
-  Kcore._();
-  static final Kcore instance = Kcore._();
-
-  /// For test fakes that override [call]; never loads the native library.
-  @visibleForTesting
-  Kcore.forTesting();
-
-  final _events = StreamController<Map<String, dynamic>>.broadcast();
-  Stream<Map<String, dynamic>> get events => _events.stream;
-  bool _started = false;
-
-  /// Loads the library, initialises the Go core and starts the event pump.
-  /// Returns the init result ({hasSession, dataDir}).
-  Future<Map<String, dynamic>> init({String dataDir = '', String logLevel = 'info'}) async {
-    final b = _Bindings.I;
+  /// Starts the core's log and remembers the data folder. Returns JSON.
+  String init(String dataDir, String logLevel) {
     final d = dataDir.toNativeUtf8();
     final l = logLevel.toNativeUtf8();
-    final String raw;
     try {
-      raw = b.take(b.init(d, l));
+      return _take(_init(d, l));
     } finally {
       malloc.free(d);
       malloc.free(l);
     }
-    final res = _unwrap('init', raw) as Map<String, dynamic>;
-    if (!_started) {
-      _started = true;
-      final port = ReceivePort();
-      port.listen((msg) => _events.add(jsonDecode(msg as String) as Map<String, dynamic>));
-      await Isolate.spawn(_eventLoop, port.sendPort, debugName: 'kcore-events');
+  }
+
+  /// Makes one call. Returns the response JSON.
+  String call(String request) {
+    final req = request.toNativeUtf8();
+    try {
+      return _take(_call(req));
+    } finally {
+      malloc.free(req);
     }
-    return res;
   }
 
-  /// Calls a kcore method on a background isolate and returns its result.
-  Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async {
-    final request = jsonEncode({'method': method, 'params': params});
-    final raw = await Isolate.run(() => _callSync(request), debugName: 'kcore:$method');
-    return _unwrap(method, raw);
-  }
-
-  dynamic _unwrap(String method, String raw) {
-    final res = jsonDecode(raw) as Map<String, dynamic>;
-    if (res['ok'] != true) throw KcoreException(method, res['error'] as String? ?? 'unknown error');
-    return res['result'];
+  /// Waits up to [timeoutMs] for the next event; null if none came.
+  String? nextEvent(int timeoutMs) {
+    final ptr = _next(timeoutMs);
+    return ptr == nullptr ? null : _take(ptr);
   }
 }

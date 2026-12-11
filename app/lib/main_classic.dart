@@ -22,8 +22,8 @@ class ClassicApp extends StatelessWidget {
       'Variant: ${boot.variant}',
       if (boot.error != null) 'Core failed to start: ${boot.error}',
       if (check != null) ...[
-        'SQLite ${check['sqlite']} with full-text search',
-        'Core: ${check['go']} on ${check['os']}/${check['arch']}',
+        'SQLite ${check.sqlite} with full-text search',
+        'Core: ${check.go} on ${check.os}/${check.arch}',
       ],
       if (boot.dataDir.isNotEmpty) 'Data folder: ${boot.dataDir}',
     ];

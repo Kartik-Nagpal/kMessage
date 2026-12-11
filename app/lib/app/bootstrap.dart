@@ -7,7 +7,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-import '../core_bridge/ffi.dart';
+import '../core_bridge/engine.dart';
 
 /// The UI variant this binary was built as (see docs/adding-a-ui.md).
 const variant = String.fromEnvironment('KM_VARIANT', defaultValue: 'classic');
@@ -18,8 +18,8 @@ class Boot {
   final String variant;
   final String dataDir;
 
-  /// The core's self check ({sqlite, go, os, arch}); null if it didn't run.
-  final Map<String, dynamic>? selfCheck;
+  /// What the core says it is made of; null if it didn't start.
+  final BuildInfo? selfCheck;
   final String? error;
 }
 
@@ -27,14 +27,13 @@ Future<void> bootstrap(List<String> args, {required Widget Function(Boot) root})
   WidgetsFlutterBinding.ensureInitialized();
   Boot boot;
   try {
-    final core = Kcore.instance;
     // Android has no XDG/AppData folder: use the app's private storage.
     final dir = Platform.isAndroid ? p.join((await getApplicationSupportDirectory()).path, 'kmessage') : '';
-    final init = await core.init(dataDir: dir);
-    final check = await core.call('selfCheck') as Map<String, dynamic>;
+    final (transport, init) = await FfiTransport.start(dataDir: dir);
+    final check = await Engine(transport).selfCheck();
     boot = Boot(variant: variant, dataDir: init['dataDir'] as String? ?? '', selfCheck: check);
     // One line in logcat / the terminal, so a build can be checked without looking at the screen.
-    debugPrint('kmessage-selfcheck: ok variant=$variant sqlite=${check['sqlite']} ${check['os']}/${check['arch']}');
+    debugPrint('kmessage-selfcheck: ok variant=$variant sqlite=${check.sqlite} ${check.os}/${check.arch}');
   } catch (e) {
     debugPrint('kmessage-selfcheck: FAILED $e');
     boot = Boot(variant: variant, error: '$e');
