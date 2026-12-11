@@ -26,6 +26,10 @@ env:
 jobs:
   core:
     name: Go core
+    # A branch with an open pull request would otherwise run everything twice
+    # (once for the push, once for the pull request): pull requests only run
+    # when they come from a fork.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -57,6 +61,7 @@ jobs:
 
   linux:
     name: Linux app
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -105,6 +110,7 @@ jobs:
 
   android:
     name: Android app
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

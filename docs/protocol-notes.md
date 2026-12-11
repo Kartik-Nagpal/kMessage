@@ -236,3 +236,19 @@ currently ignores these alerts.
   the phone is holding pushes back.
 - **Acknowledge sooner.** The web client acks in 0.5 s; libgm's 5 s batches may be part of why
   pushes arrive late. Worth a measurement.
+
+## Rebuild measurements (2026-12-11)
+
+Numbers taken while rebuilding the engine in Go, kept here so they aren't lost before the docs are
+reorganised.
+
+| What | Result |
+|---|---|
+| SQLite in the core | 3.54.1 with FTS5, through `mattn/go-sqlite3`; checked inside the app on Linux and on a Galaxy Z Fold5 (Android 17, 16 KB aligned) with `selfCheck` / `kcli dbcheck` |
+| Core library size, stripped | Linux 11.3 → 13.2 MB; Windows 10.1 → 11.9 MB |
+| Cold build of the core | about 30 s (the SQLite C source compiles once, then is cached) |
+| Import of the old cache (a copy of the real desktop data) | 151,398 messages and 1,029 chats in 3.3 s; nothing skipped |
+| Database size | 70 MB (JSON rows) → 43 MB (columns), search index included |
+| Search parity, old cache vs imported | identical hit counts for six queries (39 to 30,673 hits) |
+| Search, newest 200 hits of 2,012 | 3 ms |
+| Newest 100 messages of a 69,934-message chat | under 0.1 ms |

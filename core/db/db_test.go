@@ -1,7 +1,9 @@
 package db
 
 import (
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -49,5 +51,21 @@ func TestNewerSchemaIsRefused(t *testing.T) {
 	d.Close()
 	if _, err := Open(path); err == nil {
 		t.Fatal("opened a database from a newer version")
+	}
+}
+
+func TestDatabaseFileIsPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file modes don't apply")
+	}
+	path := filepath.Join(t.TempDir(), "kmessage.db")
+	d, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	st, err := os.Stat(path)
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v, want 0600 (%v)", st.Mode().Perm(), err)
 	}
 }

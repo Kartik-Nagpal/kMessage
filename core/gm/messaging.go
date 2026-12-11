@@ -130,6 +130,10 @@ func (c *Core) FetchMessages(ctx context.Context, convID string, count int, curs
 // format appeared to stop the phone echoing the tmp ID back on the sent message.
 func newTmpID() string { return util.GenerateTmpID() }
 
+// NewTmpID makes the id that ties a sent message to the phone's echo of it (a
+// UUID: the phone doesn't echo anything else).
+func NewTmpID() string { return newTmpID() }
+
 type SendOptions struct {
 	ReplyToID string
 	// SIMNumber overrides the conversation's default SIM (0 = default).

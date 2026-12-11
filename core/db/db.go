@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"os"
 
 	_ "github.com/mattn/go-sqlite3"
 )
@@ -26,6 +27,13 @@ type DB struct {
 // Open opens (creating if needed) the database file at path and brings its
 // schema up to date.
 func Open(path string) (*DB, error) {
+	// The database holds every message: only this user may read it. SQLite
+	// would create it with the default mode, so create it first.
+	if f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600); err != nil {
+		return nil, err
+	} else {
+		f.Close()
+	}
 	w, err := sql.Open("sqlite3", dsn(path, false))
 	if err != nil {
 		return nil, err

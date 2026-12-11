@@ -32,6 +32,7 @@ import (
 
 	"kmessage/core/db"
 	kcore "kmessage/core/gm"
+	"kmessage/core/importer"
 )
 
 var (
@@ -49,6 +50,7 @@ commands:
   pair -cookies FILE           pair via Google account (cookies exported from a private browser window)
   status                       show session info and connection state
   dbcheck                      check the SQLite built into this binary (no phone needed)
+  import                       move the old app's cache.db in -data into the new database (no phone needed)
   list [-n N] [-folder F]      list conversations (F = inbox|archive|spam)
   history CONV [-n N]          show recent messages in a conversation
   tail [-log FILE]             connect and stream live events (use for session soak tests)
@@ -94,6 +96,25 @@ func main() {
 	core.AutoReclaim = true                       // nothing else decides for a CLI; see Core.AutoReclaim
 	cmd, args := flag.Arg(0), flag.Args()[1:]
 	switch cmd {
+	case "import":
+		// No phone needed: moves the old app's cache.db in -data into the new
+		// database (see package importer). Run it on a copy to try it out.
+		if !importer.Needed(*dataDir) {
+			fmt.Println("nothing to import: no cache.db here, or kmessage.db already exists")
+			break
+		}
+		var rep *importer.Report
+		tenth := int64(-1)
+		rep, err = importer.Run(ctx, *dataDir, func(done, total int64) {
+			if t := done * 10 / max(total, 1); t != tenth { // a line every 10%
+				tenth = t
+				fmt.Fprintf(os.Stderr, "%d / %d messages\n", done, total)
+			}
+		})
+		if err == nil {
+			out, _ := json.MarshalIndent(rep, "", "  ")
+			fmt.Println(string(out))
+		}
 	case "dbcheck":
 		// No phone needed: checks the SQLite built into this binary.
 		var v string
