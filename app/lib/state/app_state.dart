@@ -470,6 +470,8 @@ class AppState extends ChangeNotifier {
       await core.call(file.isEmpty ? 'sendText' : 'sendFile', {
         'convId': convId,
         if (file.isEmpty) 'text': pending.text else 'path': file,
+        // The type the bubble shows, so the core doesn't guess another.
+        if (pending.media.firstOrNull?.mimeType case final mime? when file.isNotEmpty) 'mime': mime,
         'replyToId': pending.replyToId,
         'tmpId': pending.tmpId,
       });
@@ -733,6 +735,41 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Forward: fetches the message's files and offers the chat picker, as for
+  /// content shared from another app. False (with a message) if a file
+  /// couldn't be fetched.
+  Future<bool> prepareForward(Message m) async {
+    final paths = <String>[];
+    for (final media in m.media) {
+      final cached = await mediaFile(media);
+      if (cached == null || !File(cached).existsSync()) {
+        _error('Couldn’t download the attachment to forward it.');
+        return false;
+      }
+      paths.add(_namedCopy(media, cached));
+    }
+    setPendingShare(ShareDraft(paths: paths, text: m.text, title: 'Forward to…'));
+    return pendingShare != null;
+  }
+
+  /// The cache names files by ID; a forwarded file goes out under its own
+  /// name, with an extension that says what it is.
+  String _namedCopy(Media media, String cached) {
+    var name = media.name.split(RegExp(r'[/\\]')).last.trim();
+    if (name.isEmpty) return cached;
+    final kind = media.mimeType.split('/').first;
+    if (mimeForName(name).split('/').first != kind && extensionForMime(media.mimeType) != 'bin') {
+      name = '$name.${extensionForMime(media.mimeType)}';
+    }
+    try {
+      final dir = Directory(p.join(draftsDir, '${DateTime.now().microsecondsSinceEpoch}-${_draftSeq++}'))
+        ..createSync(recursive: true);
+      return File(cached).copySync(p.join(dir.path, name)).path;
+    } on FileSystemException catch (_) {
+      return cached;
+    }
+  }
+
   /// Puts the shared content into [convId]'s composer and opens the chat.
   Future<void> shareTo(String convId) async {
     final share = pendingShare;
@@ -794,7 +831,10 @@ class AppState extends ChangeNotifier {
     if (media.localPath.isNotEmpty) return Future.value(media.localPath);
     if (media.id.isEmpty) return Future.value(null);
     return _mediaFiles.putIfAbsent(media.id, () async {
-      final ext = media.mimeType.split('/').last.split(';').first.replaceAll(RegExp(r'[^a-z0-9]'), '');
+      var ext = media.mimeType.split('/').last.split(';').first.replaceAll(RegExp(r'[^a-z0-9]'), '');
+      // Audio is named for what it is: "audio/mp4" saved as .mp4 would be
+      // taken for a video when it is played or sent on.
+      if (media.isAudio && extensionForMime(media.mimeType) != 'bin') ext = extensionForMime(media.mimeType);
       final safeId = media.id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
       final path = '$dataDir/media/$safeId.${ext.isEmpty ? 'bin' : ext}';
       if (File(path).existsSync()) return path;
@@ -1805,9 +1845,12 @@ class AppState extends ChangeNotifier {
 
 /// Content shared into kMessage from another app.
 class ShareDraft {
-  const ShareDraft({this.paths = const [], this.text = ''});
+  const ShareDraft({this.paths = const [], this.text = '', this.title = 'Send to…'});
   final List<String> paths;
   final String text;
+
+  /// The chat picker's heading ("Forward to…" for a forwarded message).
+  final String title;
   bool get isEmpty => paths.isEmpty && text.trim().isEmpty;
 }
 

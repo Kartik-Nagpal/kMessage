@@ -179,3 +179,20 @@ func TestBuildSendTmpID(t *testing.T) {
 		t.Fatalf("generated tmpId = %q / %q", req.TmpID, req.MessagePayload.TmpID)
 	}
 }
+
+func TestFileMIME(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\n")
+	for _, c := range []struct{ path, given, want string }{
+		// The app's type wins: a downloaded voice clip must not go out as video.
+		{"clip.mp4", "audio/mp4", "audio/mp4"},
+		{"clip.amr", "Audio/AMR ", "audio/amr"},
+		// No usable type given: by extension, then by content.
+		{"photo.png", "", "image/png"},
+		{"photo.png", "application/octet-stream", "image/png"},
+		{"noext", "", "image/png"},
+	} {
+		if got := fileMIME(c.path, png, c.given); got != c.want {
+			t.Errorf("fileMIME(%q, given %q) = %q, want %q", c.path, c.given, got, c.want)
+		}
+	}
+}

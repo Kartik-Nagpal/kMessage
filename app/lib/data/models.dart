@@ -72,6 +72,7 @@ class Media {
   int get height => json['height'] as int? ?? 0;
   bool get isImage => mimeType.startsWith('image/');
   bool get isVideo => mimeType.startsWith('video/');
+  bool get isAudio => mimeType.startsWith('audio/');
   String get actionMessageId => json['actionMessageId'] as String? ?? '';
 
   /// The phone often sends only a thumbnail (or nothing) for older pictures;
@@ -255,7 +256,14 @@ String extensionForMime(String mime) => switch (mime.split(';').first.trim().toL
       'video/webm' => 'webm',
       'video/3gpp' => '3gp',
       'application/pdf' => 'pdf',
-      'audio/mpeg' => 'mp3',
+      'audio/mpeg' || 'audio/mp3' || 'audio/mpg' => 'mp3',
+      'audio/mp4' || 'audio/m4a' || 'audio/x-m4a' || 'audio/mp4-latm' => 'm4a',
+      'audio/aac' => 'aac',
+      'audio/ogg' || 'audio/opus' => 'ogg',
+      'audio/amr' => 'amr',
+      'audio/3gpp' => '3ga',
+      'audio/wav' || 'audio/x-wav' => 'wav',
+      'audio/flac' => 'flac',
       _ => 'bin',
     };
 
@@ -287,6 +295,12 @@ String mimeForName(String name) {
     'pdf' => 'application/pdf',
     'mp3' => 'audio/mpeg',
     'm4a' => 'audio/mp4',
+    'aac' => 'audio/aac',
+    'ogg' || 'oga' || 'opus' => 'audio/ogg',
+    'amr' => 'audio/amr',
+    '3ga' => 'audio/3gpp',
+    'wav' => 'audio/wav',
+    'flac' => 'audio/flac',
     'vcf' => 'text/vcard',
     'txt' => 'text/plain',
     _ => 'application/octet-stream',

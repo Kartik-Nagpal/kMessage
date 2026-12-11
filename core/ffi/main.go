@@ -144,6 +144,7 @@ type params struct {
 	Text      string          `json:"text"`
 	Path      string          `json:"path"`
 	Caption   string          `json:"caption"`
+	Mime      string          `json:"mime"`
 	ReplyToID string          `json:"replyToId"`
 	TmpID     string          `json:"tmpId"`
 	Emoji     string          `json:"emoji"`
@@ -290,7 +291,8 @@ func dispatch(method string, raw json.RawMessage) (any, error) {
 	case "sendFile":
 		ctx, cancel := callCtx(5 * time.Minute)
 		defer cancel()
-		tmp, err := core.SendFile(ctx, p.ConvID, p.Path, p.Caption, kcore.SendOptions{ReplyToID: p.ReplyToID, TmpID: p.TmpID})
+		tmp, err := core.SendFile(ctx, p.ConvID, p.Path, p.Caption,
+			kcore.SendOptions{ReplyToID: p.ReplyToID, TmpID: p.TmpID, MIME: p.Mime})
 		return map[string]string{"tmpId": tmp}, err
 
 	case "react":

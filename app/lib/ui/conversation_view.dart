@@ -15,6 +15,7 @@ import 'chat_list.dart' show conversationMenu;
 import 'context_menu.dart';
 import 'motion.dart';
 import 'pane_stack.dart';
+import 'share_picker.dart';
 import 'text_tools.dart';
 import 'theme.dart';
 import 'video_viewer.dart';
@@ -440,6 +441,8 @@ class _MessageBubbleState extends State<_MessageBubble> with SingleTickerProvide
         if (m.text.isNotEmpty)
           MenuItem('Copy', CupertinoIcons.doc_on_doc, () => Clipboard.setData(ClipboardData(text: m.text))),
         ..._linkItems(findLinks(m.text)),
+        if (m.text.isNotEmpty || m.media.isNotEmpty)
+          MenuItem('Forward…', CupertinoIcons.arrowshape_turn_up_right, () => forwardMessage(context, m)),
         MenuItem('Delete for Me', CupertinoIcons.trash, () => s.deleteMessage(m), destructive: true),
       ],
     );

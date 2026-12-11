@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/util"
@@ -136,6 +137,24 @@ type SendOptions struct {
 	// bubble matches the phone's echo even when the echo arrives before the
 	// send call returns.
 	TmpID string
+	// MIME is the file's type when the caller knows it (SendFile); empty
+	// works it out from the name, then the content.
+	MIME string
+}
+
+// fileMIME picks the type a file is uploaded as: the caller's if given, else
+// by extension, else sniffed from the content. Lower case, because libgm's
+// format table is (a system MIME database may say "audio/AMR").
+func fileMIME(path string, data []byte, given string) string {
+	given = strings.ToLower(strings.TrimSpace(given))
+	if given != "" && given != "application/octet-stream" {
+		return given
+	}
+	t := mime.TypeByExtension(filepath.Ext(path))
+	if t == "" {
+		t = http.DetectContentType(data)
+	}
+	return strings.ToLower(t)
 }
 
 func (c *Core) buildSend(ctx context.Context, convID string, opts SendOptions) (*gmproto.SendMessageRequest, error) {
@@ -203,10 +222,7 @@ func (c *Core) SendFile(ctx context.Context, convID, path, caption string, opts 
 	if err != nil {
 		return "", err
 	}
-	mimeType := mime.TypeByExtension(filepath.Ext(path))
-	if mimeType == "" {
-		mimeType = http.DetectContentType(data)
-	}
+	mimeType := fileMIME(path, data, opts.MIME)
 	cli, err := c.client()
 	if err != nil {
 		return "", err

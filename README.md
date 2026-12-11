@@ -83,7 +83,8 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Message | swipe right | reply (RCS chats only; SMS/MMS can't carry replies) |
 | Thread | swipe left | reveal timestamps |
 | Message | double-click, or hover → 🙂 | tapback (❤️ 👍 👎 😂 😮 🤔) |
-| Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Open/Copy Link · Delete for Me |
+| Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Open/Copy Link · Forward… · Delete for Me |
+| Message | right-click / long-press → **Forward…** | "Forward to…": pick a chat; the message's text goes to its message box and its pictures, videos and files to its thumbnails (after any draft already there). Nothing is sent until you press Send, so you can add a comment first |
 | Message marked **Not Delivered** | click / tap it | Try Again · Copy · Delete. It stays (also after a restart) until you pick one; Try Again sends it as a new message |
 | Video in a message | click / tap ▶ | downloads it and plays full screen (Space play/pause · Esc or swipe down closes) |
 | Link in a message | click / tap | opens in your browser (emails open your mail app) |
