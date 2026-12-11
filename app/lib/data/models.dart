@@ -134,6 +134,10 @@ class Message {
   String get status => json['status'] as String? ?? 'other';
   String get transport => json['transport'] as String? ?? 'unknown';
   bool get isPending => status == 'sending';
+
+  /// A bubble made here that the phone hasn't echoed yet (still sending, or
+  /// failed). A real message can also be `sending`; this can't be one.
+  bool get isLocal => transport == 'pending';
   bool get isTombstone => status == 'tombstone';
   bool get isDeleted => status == 'deleted';
   bool get isSms => transport == 'sms' || transport == 'mms';

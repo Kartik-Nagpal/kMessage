@@ -15,7 +15,7 @@ class ConnBanner extends StatelessWidget {
       ConnState.connecting => ('Connecting…', const Color(0xFF8E8E93)),
       ConnState.disconnected => (s.hasSession ? 'Disconnected' : null, const Color(0xFF8E8E93)),
       ConnState.phoneOffline => ('Phone not responding — check that it’s online', const Color(0xFFFF9F0A)),
-      ConnState.browserInactive => ('Active in another window — click to use here', const Color(0xFFFF9F0A)),
+      ConnState.browserInactive => ('Active on another device — tap to use here', const Color(0xFFFF9F0A)),
       ConnState.transientError => ('Connection problem, retrying…', const Color(0xFFFF9F0A)),
       ConnState.reauthRequired => ('Signed out — sign in again', const Color(0xFFFF453A)),
     };
@@ -25,7 +25,7 @@ class ConnBanner extends StatelessWidget {
       children: [
         if (text != null)
           GestureDetector(
-            onTap: s.conn == ConnState.browserInactive ? s.onFocus : null,
+            onTap: s.conn == ConnState.browserInactive ? s.userActivity : null,
             child: Container(
               width: double.infinity,
               color: color,

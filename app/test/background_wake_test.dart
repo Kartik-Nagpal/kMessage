@@ -20,6 +20,8 @@ class FakeCore extends Kcore {
   Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async {
     calls.add(method);
     if (method == 'reconnect' && failReconnect) throw KcoreException(method, 'offline');
+    // Taking the session back: Google answers with BROWSER_ACTIVE.
+    if (method == 'reactivate') scheduleMicrotask(() => ctrl.add({'kind': 'state', 'state': 'connected'}));
     return method == 'fetchMessages' ? {'messages': []} : null;
   }
 }
@@ -103,7 +105,23 @@ void main() {
       expect(native, ['drained']);
     });
 
-    test('live connection: no reconnect; concurrent wakes coalesce', () async {
+    test('session held by another device: takes it, catches up, no reconnect', () async {
+      final core = FakeCore();
+      final s = make(core, []);
+      final b = AndroidBridge(s, wake: wake, android: android, settle: Duration.zero);
+      core.ctrl.add({'kind': 'state', 'state': 'browser_inactive', 'detail': 'BROWSER_INACTIVE'});
+      // Not taken straight back (see session_policy_test.dart for the rules)...
+      expect(core.calls, isNot(contains('reactivate')));
+      // ...but a wake-up from Google Messages' notification takes it.
+      await b.onWake();
+      expect(core.calls, contains('reactivate'));
+      expect(core.calls, isNot(contains('reconnect')));
+      expect(core.calls, contains('listConversations')); // the catch-up
+      expect(native, ['drained']);
+      s.dispose();
+    });
+
+    test('live connection: no reconnect; wakes during a catch-up run one more', () async {
       final core = FakeCore();
       final s = make(core, []);
       final b = AndroidBridge(s, wake: wake, android: android, settle: Duration.zero);
@@ -111,7 +129,8 @@ void main() {
       s.lastEventAt = DateTime.now();
       await Future.wait([b.onWake(), b.onWake(), b.onWake()]);
       expect(core.calls, isNot(contains('reconnect')));
-      expect(native, ['drained']);
+      // The later wakes may be for messages the first fetch missed.
+      expect(native, ['drained', 'drained']);
     });
 
     test('failed reconnect keeps Google\'s notification', () async {

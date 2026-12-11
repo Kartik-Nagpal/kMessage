@@ -12,6 +12,7 @@ import '../services/avatars.dart';
 import '../services/backfill.dart';
 import '../services/device_conditions.dart';
 import '../services/notifications.dart';
+import '../services/session_policy.dart';
 import '../services/video_frame.dart';
 import 'settings.dart';
 
@@ -807,22 +808,94 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Called when the window regains focus: take back the active web session
-  /// if another client (messages.google.com, the phone build) grabbed it.
+  /// Called when the window regains focus (or the phone app comes back).
   Future<void> onFocus() async {
+    session.foreground = true;
     // Back to a window or screen showing a chat: its notification is seen.
     final open = selectedId;
-    if (open != null) {
-      dismissNotification(open);
-      _markRead(open);
+    if (open != null) dismissNotification(open);
+    // Using this device takes the active session back if another has it.
+    session.touch();
+    if (open == null || !hasSession) return;
+    if (!await ensureActive()) return;
+    // Statuses and messages missed while away (a dozing phone, a bumped
+    // session) show up without leaving and re-entering the chat.
+    final t = _threads[open];
+    if (t != null && selectedId == open) await _fetchLatest(t);
+    _markRead(open);
+  }
+
+  // ------------------------------------------------------------------ session
+
+  /// Decides when this device takes Google's one active web session.
+  late final SessionPolicy session = SessionPolicy(desktop: !Platform.isAndroid, reclaim: reclaimSession);
+
+  /// The user did something (pointer, key): this device should be the live one.
+  void userActivity() => session.touch();
+
+  /// Takes the active session. Errors only log: the banner already says
+  /// we're inactive, and the next interaction tries again.
+  Future<void> reclaimSession() async {
+    if (conn != ConnState.browserInactive) return;
+    try {
+      await core.call('reactivate');
+    } on KcoreException catch (e) {
+      debugPrint('reclaim failed: $e');
     }
-    if (conn == ConnState.browserInactive) {
+  }
+
+  /// Before anything that needs the phone (send, open a chat): if another
+  /// device holds the session, take it and wait until we're live.
+  Future<bool> ensureActive({Duration timeout = const Duration(seconds: 8)}) async {
+    if (conn != ConnState.browserInactive) return true;
+    await reclaimSession();
+    final until = DateTime.now().add(timeout);
+    while (conn == ConnState.browserInactive && DateTime.now().isBefore(until)) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    return conn != ConnState.browserInactive;
+  }
+
+  Future<void>? _catchingUp;
+
+  /// After a gap (the session was elsewhere, a wake-up): reload the chat
+  /// list and the open chat, and notify for messages that arrived meanwhile.
+  /// The server replays some of what was missed, but not reliably.
+  Future<void> catchUp() => _catchingUp ??= _catchUp().whenComplete(() => _catchingUp = null);
+
+  Future<void> _catchUp() async {
+    if (!hasSession || conn != ConnState.connected) return;
+    final mark = _notifyMark;
+    await refreshConversations();
+    final open = selectedId;
+    final missed = <Message>[];
+    final behind = [
+      for (final c in _convs.values)
+        if (c.unread && c.lastMessageAt.isAfter(mark) && !c.archived && !c.blocked) c
+    ]..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
+    for (final c in behind.take(8)) {
+      if (c.id == open) continue; // fetched below
       try {
-        await core.call('reactivate');
+        final page = await core.call('fetchMessages', {'convId': c.id, 'count': 10}) as Map<String, dynamic>;
+        missed.addAll([for (final m in (page['messages'] as List? ?? const [])) Message(m as Map<String, dynamic>)]);
       } on KcoreException catch (e) {
-        _error(e);
+        debugPrint('catch-up fetch failed: $e');
       }
     }
+    final t = open == null ? null : _threads[open];
+    if (t != null) {
+      await _fetchLatest(t);
+      missed.addAll(t.messages.take(10));
+      if (focused) _markRead(t.convId);
+    }
+    // Oldest first, so each is newer than the mark the one before it left.
+    missed.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    for (final m in missed) {
+      if (!m.timestamp.isAfter(mark) || m.isLocal) continue;
+      _onMessage(m);
+      _maybeNotify(m, old: true);
+    }
+    notifyListeners();
   }
 
   // ------------------------------------------------------------------ threads
@@ -836,6 +909,7 @@ class AppState extends ChangeNotifier {
     if (draft != null && !canReply(draft)) _replyTo.remove(convId);
     final t = _threadFor(convId);
     notifyListeners();
+    await ensureActive();
     await _fetchLatest(t);
     _markRead(convId);
   }
@@ -958,7 +1032,8 @@ class AppState extends ChangeNotifier {
       if (m.sendAt.isBefore(startedAt) || t.difference(m.sendAt) > scheduleGrace) {
         _overdue.add(m.id);
         changed = true;
-      } else if (conn == ConnState.connected) {
+      } else if (conn == ConnState.connected || (conn == ConnState.browserInactive && await ensureActive())) {
+        // A due message takes the session even from a passive desktop.
         await sendScheduledNow(m.id);
       }
     }
@@ -1215,6 +1290,14 @@ class AppState extends ChangeNotifier {
       case 'state':
         final was = conn;
         conn = ConnState.parse(e['state'] as String?);
+        if (conn == ConnState.browserInactive) {
+          // Plain BROWSER_INACTIVE: another client took the session. The
+          // _FROM_TIMEOUT / _FROM_INACTIVITY forms: Google retired ours.
+          if (was != conn) session.onBumped(byOther: e['detail'] == 'BROWSER_INACTIVE');
+        } else {
+          session.onActive();
+          if (was == ConnState.browserInactive && conn == ConnState.connected) unawaited(catchUp());
+        }
         // Reconnects (e.g. after the phone was offline) resume the backfill.
         if (was != ConnState.connected && conn == ConnState.connected) {
           if (_convs.isNotEmpty) _maybeStartBackfill();
@@ -1371,6 +1454,7 @@ class AppState extends ChangeNotifier {
     _deferredTimer?.cancel();
     _highlightTimer?.cancel();
     _schedTimer?.cancel();
+    session.dispose();
     super.dispose();
   }
 }

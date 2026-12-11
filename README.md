@@ -177,6 +177,29 @@ swipe offers **Unblock**. From the CLI:
 reports it as unpinned. Pinning *from* kMessage is local-only (see Known issues).
 "Unread" and mute state are also local: the protocol can't mark unread and doesn't report mute.
 
+## One active device
+
+Google Messages sends updates to one web client at a time. When kMessage runs on a computer and a
+phone (or messages.google.com is open), whichever took the slot last is live and the other hears
+nothing until it takes it back. If both took it back right away they would steal it from each
+other every few seconds, each missing updates in between (late notifications, a message stuck on
+"Sending…"). So kMessage follows rules (`app/lib/services/session_policy.dart`):
+
+- **The device you last touched wins.** A tap, a key press, moving the mouse over the window or
+  focusing it takes the slot at once. The other device shows **Active on another device — tap to
+  use here**.
+- **Phone in the background** never takes the slot by itself. Each Google Messages notification
+  wakes kMessage, which takes the slot for a few seconds, fetches what arrived and notifies
+  (see [Android](#android)).
+- **Computer** takes the slot back 15 seconds after losing it, which leaves the phone time for
+  that fetch. If it loses it again within 2 minutes and nobody has touched the computer for
+  5 minutes, another device is in use: the computer then only checks in every 5 minutes (it
+  takes the slot, fetches, notifies, and keeps the slot if nothing takes it away). So desktop
+  notifications can be up to 5 minutes late while you are using the phone.
+- After taking the slot, kMessage reloads the chat list and the open chat and notifies for
+  anything that arrived meanwhile. A scheduled message that comes due takes the slot too.
+- `kcli` still takes the slot back by itself, so running it next to the app makes the two trade it.
+
 ## Windows
 
 Flutter can't cross-compile a Windows app from Linux, so the app is built on the Windows PC.
@@ -226,8 +249,8 @@ adb install -r --user 0 build/app/outputs/flutter-apk/app-debug.apk
 **Signing in**: **Sign in with Google** opens a native WebView screen (`SignInActivity.kt`) that
 presents a plain Chrome user agent, reads the Google cookies from Android's cookie store once
 messages.google.com loads, and wipes them before and after. Then confirm the emoji in Google
-Messages as on desktop. Each device pairs separately; the phone and desktop sessions coexist
-(tested side by side: neither knocks the other off).
+Messages as on desktop. Each device pairs separately, but Google keeps only one web client
+*active* (receiving updates) at a time; see [One active device](#one-active-device).
 
 **Background notifications** (Settings → Background notifications). kMessage has no push
 service of its own, so:
