@@ -1,0 +1,205 @@
+# Protocol notes
+
+What kMessage knows about the Messages-for-Web protocol beyond what libgm implements, and how each
+fact was learned. Structure only: no message text, names, numbers, ids, cookies or keys belong here.
+
+Status words:
+
+| Status | Meaning |
+|---|---|
+| **confirmed** | Seen from the web client, reproduced by our own request, and the change read back from the phone |
+| **observed** | Seen in traffic recorded from the web client |
+| **inferred** | Read from the web client's public JavaScript only |
+| **measured** | Measured with kMessage or kcli against the real phone |
+| **not possible** | The web client has no such request |
+
+Survey state, 2026-12-11: script reading, a live capture from Chrome and reproduction through kcli
+are done for archive, mute and unread. One test chat was used; everything was put back.
+
+## How to look things up again
+
+- **The web client's script.** `https://messages.google.com/web/authentication` loads one base
+  bundle (`m=mw_b`) from `www.gstatic.com/_/messagesweb/_/js/...`; the other modules load from the
+  same URL with `exm=mw_b/ed=1/.../m=<module>`. The module names are in the base bundle's
+  `_ModuleManager_initialize` call. No sign-in is needed. Names are minified and change with each
+  build, so search by string and by number, not by symbol.
+- **Where the requests are built.** Class `BugleBackendService` in the base bundle. Every request
+  goes through one function taking `{request, Qc: <request type number>, nd: READ|WRITE|ACK}`.
+  Conversation actions go through a helper `(conversation, actionNumber)` that sets field 2 (action)
+  and field 3 (conversation id) and nothing else. UI action names (`[Conversations] ARCHIVE_CONVERSATION`
+  and so on) are plain strings and lead to the handler that calls the backend method.
+- **Tools** (`core/`):
+  - `kcli raw conv <id>` / `kcli raw list`: every field the phone sends, unknown ones marked `?`.
+  - `kcli sniff`: pushed events, and replies to another web client's requests.
+  - `kcli probe update -action N`: one identified action, to the named test chat only, with a
+    before/after field diff.
+  - `gmdecode -keys keys.json capture.jsonl`: decodes a browser recording (needs the page's
+    `g_crypto_msg_enc_key` and `g_crypto_msg_hmac` from localStorage).
+  - All print values as lengths unless `-show` is given.
+
+## Conversation actions (`UPDATE_CONVERSATION`, request type 15)
+
+Request: `action` = field 2, `conversationID` = field 3. Unless noted there is no other data.
+libgm names 1, 2, 7, 8 and 17 only.
+
+| Action | Meaning | Extra data | Status |
+|---|---|---|---|
+| 1 | Delete conversation (older phones) | delete data (field 6) | libgm |
+| 2 | Unblock | reply field 3 holds an undo token | inferred (libgm: UNBLOCK) |
+| 3 | Unarchive | none | **confirmed** (commit `afa3107`) |
+| 4 | Archive | none | **confirmed** (commit `afa3107`) |
+| 5 | **Mute** | none | **confirmed**: `Conversation` field 7 becomes 1 |
+| 6 | **Unmute** | none | **confirmed**: field 7 is cleared |
+| 7 | Block | participant data; fields 8, 9 on newer phones | inferred (libgm: BLOCK) |
+| 8 | Block and report spam | as 7 | inferred (libgm: BLOCK_AND_REPORT) |
+| 9 | Report spam without blocking | as 7 | inferred |
+| 11 | Dismiss the spam banner | participant data | inferred |
+| 12 | Report as not spam | participant data | inferred |
+| 13 | Undo a block / unblock / report | the undo token from that action's reply | inferred |
+| 14 | **Mark conversation as unread** | none | **confirmed**: fields 6 and 28 are set |
+| 15 | Delete conversation on phones with a trash folder (the web client's menu says "Move to trash") | as 1 | inferred |
+| 17 | Rename group | name (field 7) | libgm (RENAME_GROUP) |
+| 18 | Dismiss the unknown-group banner | none | inferred |
+| 20 | Unsubscribe from a business chat | reason (field 11) | inferred |
+| 21 | Subscribe to a business chat | none | inferred |
+
+Not used by the web client: 10, 16, 19.
+
+Findings:
+- **Mute is a real action (5 / 6), not the field kMessage sets today.** `SetMuted` in
+  `core/messaging.go` sends `UpdateData{mute}` with action 0, the same shape the old, ineffective
+  archive request had.
+- **Mute state is reported** in `Conversation` field 7 (libgm doesn't define it): 1 while muted,
+  absent otherwise. It arrives in the push that follows the action and in `GET_CONVERSATION`.
+- **Mark-unread is action 14.** In the web client it is in the chat row's menu ("Mark as unread").
+  Marking read again is an ordinary `MESSAGE_READ` of the newest message.
+- **What the web client adds that we don't need.** Its requests also carry field 6 with the
+  conversation id (6.1) and, for a 1:1 chat, the number (6.3). Our requests without field 6 have
+  the same effect.
+- **The phone pushes the changed conversation at once** (within 30 ms of its reply) to every
+  connected client, so a read-back can also be done by waiting for the push.
+- One unarchive from kcli got a reply without the success flag and the change showed only after
+  the 3.3 s read-back window; a repeat behaved normally. Read-backs should allow for that.
+- **Pinning is not possible from the web client.** There is no pin action, no "pin" wording and no
+  write of field 26 anywhere in the script. `Conversation.pinned` (26) is read-only. **not possible**
+- **The phone answers "success" to anything** (measured, commit `afa3107`), so every action needs a
+  read-back.
+
+## `Conversation` fields the web client reads
+
+libgm's definition is in `gmproto/conversations.proto`. Differences:
+
+| Field | libgm | Web client | Status |
+|---|---|---|---|
+| 6 | `bool unread` | read as a number, unread when `> 0`; 1 after mark-unread | **confirmed** as the unread flag; a count above 1 not seen |
+| 7 | not defined | bool: muted | **confirmed** |
+| 14 | not defined | bool: business (RBM) chat | inferred |
+| 16 | not defined | string | inferred |
+| 19 | not defined | message, used with 32 to pick the SIM | inferred |
+| 25 | not defined | message, optional | inferred |
+| 26 | `bool pinned` | bool, read only | inferred |
+| 28 | `unknownTimestamp` | set when marked unread (last message time + 1 ms from the web client; the current time from kcli), cleared when read | **confirmed** |
+| 30 | comment only | bool | inferred |
+| 33 | "another latest message reference" | read marker: message id, time, and an optional count (field 3) | inferred |
+| 38 | not defined | message: bool + string | inferred |
+| 39 | not defined | message with two numbers (seen from the phone, 2026-12-11) | measured, meaning unknown |
+| 40, 42 | not defined | bools | inferred |
+
+## Request types
+
+Numbers are libgm's `ActionType`. The web client sends these that libgm never does:
+
+| Type | Name | What the web client uses it for | Status |
+|---|---|---|---|
+| 19 | LEAVE_RCS_GROUP | leave a group | inferred |
+| 20 | ADD_PARTICIPANT_TO_RCS_GROUP | add a participant | inferred |
+| 25 | RESEND_MESSAGE | retry a failed message: message id (2), two bools (3, 4) | inferred |
+| 26 | GET_CONTACT_RCS_GROUP_STATUS | can this contact join an RCS group | inferred |
+| 27 | DOWNLOAD_MESSAGE | fetch an MMS that needs downloading: message id (2) | inferred |
+| 32, 33 | STICKER_USER_CONTEXT, FAVORITE_STICKER_PACKS | stickers | inferred |
+| 48 | PREWARM | sent unencrypted before pairing completes | inferred |
+| 49 | CONVERSATION_GROUP_NAME_SEARCH | search groups by name | inferred |
+| 50 | LINK_RCS_IDENTITY | link RCS identity | inferred |
+| 52 | PRE_FETCH_CONTACTS | contacts, paged | inferred |
+| 53 | FETCH_BLOCKED_CONTACTS | the blocked list | inferred |
+| 54 | REMOVE_PARTICIPANT_FROM_RCS_GROUP | remove a participant | inferred |
+| 56 | FETCH_DESTINATIONS_TO_CONVERSATIONS | map contacts to existing chats, paged | inferred |
+
+Other differences from libgm:
+- `MESSAGE_READ` (10) has an optional field 4 (a count) besides conversation (2) and message (3).
+- `NOTIFY_DITTO_ACTIVITY` (22) field 2 is 1 for user activity and 2 for "tab closing" (with a bool
+  in field 3). libgm uses this request as its ping.
+- No scheduled-send request exists in the web client. **not possible**
+
+## Session, resync and timing
+
+| Fact | Status |
+|---|---|
+| `GET_UPDATES` (16) carries field 2 = the client's current time (corrected with `/web/timesource`), not a "since" value. There is no request that returns what changed since a point in time | inferred |
+| The first `GET_UPDATES` uses the session id as its request id; a reply to `BROWSER_ACTIVE` adopts the id the phone names | inferred |
+| Every reply carries field 9 on `RPCMessageData` (libgm: `bool3`): true means "you are not the active client". The web client treats it exactly like a `BROWSER_INACTIVE` alert | inferred |
+| Replies are delivered to every web client; each ignores ids it didn't send. This is why kMessage's log shows "Got unexpected response" while a browser is in use | inferred (matches kcore.log, 2026-12-10) |
+| The web client never takes the slot back by itself. Preempted: a "Use here" dialog. Idle too long (alert 8): a "Continue" dialog, then a full page reload | inferred |
+| `BROWSER_INACTIVE_FROM_TIMEOUT` (7) and `OBSERVER_REGISTERED` (10) are ignored within 30 s of starting a session | inferred |
+| Activity is reported at most once a minute, and only while active | inferred |
+| Updates are de-duplicated by time: an update for a chat or message older than one already applied is dropped | inferred |
+| Connection display: no data 7 s after a request shows "connecting", 15 s shows "not connected" | inferred |
+| A 3 s timer that fires late means the machine slept: the page reloads | inferred |
+| Phone clock offset is measured from reply timestamps and applied to times shown | inferred |
+
+Already known from kMessage itself (details and numbers are in `README.md`):
+- One web client receives pushes at a time; a push can be minutes late while requests are answered
+  at once (measured 2026-12-10: 2 min 44 s).
+- The phone reports no per-chat message total (`total=0`); an empty page after a full one can be a
+  false end of history.
+- The tmpId must be a UUID or the phone doesn't echo it; the echo can arrive before the send returns.
+- A chat list of 20 is answered in about 1.1 s, of 150 in about 3.2 s; a 50-message page in about
+  350 ms.
+- Replayed events after a reconnect are flagged old, unreliable, and can arrive newest first.
+
+### Observed in the live capture (Chrome 158, 2026-12-11)
+
+| Fact | Status |
+|---|---|
+| On connect the web client sends, in one burst: `IS_BUGLE_DEFAULT`, `GET_UPDATES` (id = session id), `FETCH_BLOCKED_CONTACTS`, `LIST_CONVERSATIONS` (on the annotation channel), two `PRE_FETCH_CONTACTS`, then `FETCH_DESTINATIONS_TO_CONVERSATIONS` and thumbnails | observed |
+| Opening a chat sends `GET_CONVERSATION_TYPE` and `LIST_MESSAGES`, and `MESSAGE_READ` (conversation, newest message id) if it was unread | observed |
+| Idle for 2 minutes: the web client sends nothing, no pings. The server sends a heartbeat every 10 s | observed |
+| Each received message is acknowledged about 0.5 s later (libgm batches every 5 s) | observed |
+| **Two clients were active at once.** kcli connected and received `BROWSER_ACTIVE`; the browser got no inactive alert, no reply flagged "not active", and no "Use here" dialog; both then received the pushes for changes the browser made | observed, unexplained |
+| When its long poll drops, the web client opens a new one; the server answers "ack count 0" and "start read". The web client sends no `GET_UPDATES` or list request afterwards | observed (the outage test only blocked new requests; the open stream kept delivering) |
+| **A chat deleted on the phone is pushed with status 8 (`TRASH_FOLDER`)**, not 3 (`DELETED`), to every connected client | observed |
+| **Pushed conversation events can lack field 1 (the conversation id).** For the test chats (SMS short codes) the id was only in field 31.1, which is where the web client falls back to. `GET_CONVERSATION` replies do have field 1 | observed |
+| Replies to the browser's requests did not show up in kcli this time, unlike kMessage's log of 2026-12-10 | observed, unexplained |
+
+## Still to settle
+
+1. **Who gets bumped, and when.** kMessage's own devices bump each other; a browser and kcli did
+   not. Candidates: the device type a client registers with (libgm registers as a tablet, and the
+   web client's own wording allows "up to 2 tablet devices"), or pairing age. Test: kMessage
+   desktop + browser, kMessage phone + browser, two kcli data folders.
+2. What an inactive client still receives.
+3. Whether kMessage drops pushed conversation updates that have no field 1. If it does, that
+   would explain the "chat archived elsewhere whose update was missed" case in the README.
+4. A true network outage (connections killed), to see what the server replays.
+5. Whether field 6 ever exceeds 1.
+6. `RESEND_MESSAGE` (25) on a failed send.
+
+## What this means for the rebuild
+
+- **Mute becomes synced state**: actions 5/6 to write, field 7 to read. The current `setMuted`
+  request has no effect on the phone and goes. Builders and the reader are in `core/gm_actions.go`.
+- **Unread becomes synced state**: action 14 to write, field 6 to read, `MESSAGE_READ` to clear.
+  The device-only unread flag goes.
+- **Pins** stay as planned: Google decides, the device keeps order and its own local pins.
+- **Resync** stays pull-based: list and fetch again. There is no cheaper request to copy.
+- **Slot loss can be detected on any reply** (field 9), without waiting for an alert that may be late.
+- **An inactive device may still be able to follow other clients' replies**, to be measured.
+- **Retry of a failed send** has its own request (25); worth trying before "send as a new message".
+- **Deleted chats**: treat status 8 like deleted, and take a conversation's id from field 31.1
+  when field 1 is empty. With that, "a chat deleted on the phone leaves the inbox" needs no extra
+  request.
+- **Slot rules need re-examining before they are ported.** If two clients can be active together
+  under some registration, the whole session policy (and the phone's wake-up path) may be
+  unnecessary. This is the most valuable open item for the rebuild.
+- **Acknowledge sooner.** The web client acks in 0.5 s; libgm's 5 s batches may be part of why
+  pushes arrive late. Worth a measurement.

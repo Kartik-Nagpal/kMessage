@@ -10,6 +10,7 @@
 //	kcli react <convID> <msgID> <emoji> [-remove]
 //	kcli backfill [-conv <convID> | -all] [-page 50] [-delay 500ms]
 //	kcli status | unpair
+//	kcli raw | sniff | probe     (protocol survey, see probe.go)
 package main
 
 import (
@@ -56,6 +57,13 @@ commands:
                                page through full history; writes JSONL to <data>/backfill/
   contacts [-thumbs]           count contacts / top contacts (and photos with -thumbs); no names printed
   unpair                       remove this device from the account and delete local session
+
+protocol survey (docs/protocol-notes.md); values print as lengths unless -show:
+  raw conv CONV                every field of a conversation as the phone sends it (? = unknown to libgm)
+  raw list [-folder F] [-n N]  conversations with their unknown top-level fields
+  sniff [-all] [-log FILE]     pushed events, and replies to another web client's requests
+  probe set-test-chat CONV     name the one conversation probe may change
+  probe update -action N       send one identified conversation action to the test chat; show what changed
 
 global flags:
 `)
@@ -106,6 +114,12 @@ func main() {
 		err = cmdBackfill(ctx, core, args)
 	case "unpair":
 		err = cmdUnpair(ctx, core)
+	case "raw":
+		err = cmdRaw(ctx, core, args)
+	case "sniff":
+		err = cmdSniff(ctx, core, args)
+	case "probe":
+		err = cmdProbe(ctx, core, *dataDir, args)
 	default:
 		usage()
 		os.Exit(2)
