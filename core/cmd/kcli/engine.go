@@ -11,7 +11,9 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -31,7 +33,7 @@ type host struct {
 }
 
 // startEngine opens the engine on -data. Offline: only what is stored is read.
-func startEngine(ctx context.Context, log zerolog.Logger, offline bool) (*host, error) {
+func startEngine(ctx context.Context, log zerolog.Logger, offline bool, history ...bool) (*host, error) {
 	if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -44,7 +46,7 @@ func startEngine(ctx context.Context, log zerolog.Logger, offline bool) (*host, 
 	core.Store.ReadOnly = *sessionDir != ""
 	h := &host{srv: api.NewServer(), q: api.NewQueue()}
 	h.eng = engine.New(engine.Options{
-		Dir: *dataDir, Phone: core, Queue: h.q, Log: log, Desktop: true, Offline: offline, Guest: *sessionDir != "",
+		Dir: *dataDir, Phone: core, Queue: h.q, Log: log, Desktop: true, Offline: offline, Guest: *sessionDir != "", NoHistory: len(history) == 0 || !history[0],
 	})
 	h.eng.Register(h.srv)
 	if _, err := h.eng.Open(ctx, api.OpenParams{}); err != nil {
@@ -104,10 +106,11 @@ func cmdSync(ctx context.Context, log zerolog.Logger, args []string) error {
 	wait := fs.Duration("wait", 90*time.Second, "how long to wait for the first catch-up")
 	tail := fs.Bool("tail", false, "keep running and print what changes")
 	archive := fs.Bool("archive", false, "also read the archive and spam folders")
+	history := fs.Bool("history", false, "also download message history in the background (use with -tail; the same download the app runs)")
 	if _, err := parseInterleaved(fs, args); err != nil {
 		return err
 	}
-	h, err := startEngine(ctx, log, false)
+	h, err := startEngine(ctx, log, false, *history)
 	if err != nil {
 		return err
 	}
@@ -144,6 +147,10 @@ func cmdSync(ctx context.Context, log zerolog.Logger, args []string) error {
 		}
 		switch {
 		case ev.Dirty != nil:
+			if p := h.eng.Status().History; *history && slices.Contains(ev.Dirty.Scopes, "progress") {
+				fmt.Printf("%s history: %s, %d/%d chats, %d messages\n", time.Now().Format(time.TimeOnly), p.Phase, p.ChatsDone, p.ChatsTotal, p.MessagesStored)
+				continue
+			}
 			fmt.Printf("%s changed: %v\n", time.Now().Format(time.TimeOnly), ev.Dirty.Scopes)
 		case ev.Effect != nil:
 			fmt.Printf("%s effect: %s\n", time.Now().Format(time.TimeOnly), ev.Effect.Type)
@@ -324,5 +331,104 @@ func cmdDiff(ctx context.Context, log zerolog.Logger, args []string) error {
 	}
 	fmt.Printf("\n%d chats agree, %d differ, %d only in the old cache, %d only in the new database\n",
 		same, differ, onlyOld, onlyNew)
+	return nil
+}
+
+// cmdSearch searches what is stored, without connecting. Text is printed
+// only with -show.
+func cmdSearch(ctx context.Context, log zerolog.Logger, args []string) error {
+	fs := flag.NewFlagSet("search", flag.ExitOnError)
+	conv := fs.String("conv", "", "search only this conversation")
+	n := fs.Int("n", 20, "how many hits")
+	show := fs.Bool("show", false, "print the matching text")
+	pos, err := parseInterleaved(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) == 0 {
+		return errors.New("usage: kcli search TEXT... [-conv ID] [-n N] [-show]")
+	}
+	h, err := startEngine(ctx, log, true)
+	if err != nil {
+		return err
+	}
+	defer h.eng.Shutdown()
+	begin := time.Now()
+	res, err := ask[api.SearchResults](ctx, h, "search", api.SearchParams{Query: strings.Join(pos, " "), ConvID: *conv, Limit: *n})
+	if err != nil {
+		return err
+	}
+	took := time.Since(begin)
+	if *asJSON {
+		printJSON(res)
+		return nil
+	}
+	for _, c := range res.Chats {
+		name := fmt.Sprintf("(name: %d chars)", len([]rune(c.Name)))
+		if *show {
+			name = c.Name
+		}
+		fmt.Printf("chat    %-24s %s\n", c.ID, name)
+	}
+	for _, hit := range res.Messages {
+		text := fmt.Sprintf("(%d chars)", len([]rune(hit.Message.Text)))
+		if *show {
+			text = oneLine(strings.NewReplacer("\x01", "[", "\x02", "]").Replace(hit.Snippet))
+		}
+		fmt.Printf("message %-24s %s  %s\n", hit.Message.ConvID, hit.Message.At.Local().Format("2006-01-02 15:04"), text)
+	}
+	fmt.Printf("%d chats, %d messages in %.1f ms\n", len(res.Chats), len(res.Messages), float64(took.Microseconds())/1000)
+	return nil
+}
+
+// cmdExport writes every stored message of a conversation to a file, one
+// JSON object per line, oldest first. No phone needed.
+func cmdExport(ctx context.Context, log zerolog.Logger, args []string) error {
+	fs := flag.NewFlagSet("export", flag.ExitOnError)
+	out := fs.String("out", "", "file to write (default: <conversation id>.jsonl in the current folder)")
+	pos, err := parseInterleaved(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("usage: kcli export CONV [-out FILE]")
+	}
+	h, err := startEngine(ctx, log, true)
+	if err != nil {
+		return err
+	}
+	defer h.eng.Shutdown()
+	var all []api.Message
+	before := ""
+	for {
+		w, err := ask[api.ThreadWindow](ctx, h, "threadWindow", api.ThreadWindowParams{ConvID: pos[0], Before: before, Limit: 200})
+		if err != nil {
+			return err
+		}
+		if len(w.Messages) == 0 {
+			break
+		}
+		all = append(all, w.Messages...)
+		before = w.Messages[len(w.Messages)-1].ID
+	}
+	path := *out
+	if path == "" {
+		path = pos[0] + ".jsonl"
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(f)
+	for i := len(all) - 1; i >= 0; i-- {
+		if err := enc.Encode(all[i]); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	fmt.Printf("wrote %d messages to %s\n", len(all), path)
 	return nil
 }

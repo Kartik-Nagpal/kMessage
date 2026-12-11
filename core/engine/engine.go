@@ -14,6 +14,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -48,6 +49,8 @@ type Options struct {
 	// it reads, and does nothing else there: it never takes the phone's
 	// attention, marks nothing read and sends no changes.
 	Guest bool
+	// NoHistory: don't download history in the background.
+	NoHistory bool
 }
 
 // Engine is one running kMessage on one data folder.
@@ -59,6 +62,7 @@ type Engine struct {
 	desktop bool
 	offline bool
 	guest   bool
+	noHist  bool
 	policy  *slotPolicy
 
 	ctx    context.Context
@@ -97,11 +101,22 @@ type Engine struct {
 	notifiedAt  map[string]time.Time // chat -> newest message announced this run
 	replayed    []*gm.Message        // messages gathered for one announcement (see notify.go)
 	replayFlush chan struct{}        // closed when the gathered messages have been announced
-	started     time.Time            // when this run began: scheduled messages due before it are held
-	senders     map[string]int       // chats whose outgoing messages are being sent
-	watching    map[string]*watched  // sends the phone accepted and hasn't confirmed, by tmp id
-	leftSending map[int64]bool       // outbox rows found "sending" at startup
-	outSignal   chan struct{}
+	hist        historyState         // the background history download (history.go)
+
+	fullAsked   map[string]bool // full-size files asked for this run, "<message>/<attachment>"
+	fullQueue   [][2]string
+	fullRunning bool
+	draftSeq    int
+	// Contact and group pictures: when each was last asked for (loaded on
+	// first use), and those waiting to be fetched.
+	avatarChecked map[string]int64
+	avatarPending map[string]bool
+	avatarRunning bool
+	started       time.Time           // when this run began: scheduled messages due before it are held
+	senders       map[string]int      // chats whose outgoing messages are being sent
+	watching      map[string]*watched // sends the phone accepted and hasn't confirmed, by tmp id
+	leftSending   map[int64]bool      // outbox rows found "sending" at startup
+	outSignal     chan struct{}
 
 	// writeMu makes "take the next revision, write the rows" one step, so a
 	// reader that has seen revision N has seen every row stamped up to N.
@@ -113,13 +128,14 @@ type Engine struct {
 func New(o Options) *Engine {
 	ctx, cancel := context.WithCancel(context.Background())
 	e := &Engine{
-		dir: o.Dir, phone: o.Phone, q: o.Queue, log: o.Log, desktop: o.Desktop, offline: o.Offline, guest: o.Guest,
+		dir: o.Dir, phone: o.Phone, q: o.Queue, log: o.Log, desktop: o.Desktop, offline: o.Offline, guest: o.Guest, noHist: o.NoHistory,
 		ctx: ctx, cancel: cancel, conn: api.ConnDisconnected, inboxSignal: make(chan struct{}, 1),
 		flights: map[string]*flight{}, leftChecked: map[string]bool{}, typing: map[string]time.Time{},
 		loadingOlder: map[string]bool{}, startReached: map[string]bool{}, report: map[string]bool{},
 		wantSignal: make(chan struct{}, 1), outSignal: make(chan struct{}, 1),
 		senders: map[string]int{}, watching: map[string]*watched{}, leftSending: map[int64]bool{},
 		notified: map[string]bool{}, notifiedAt: map[string]time.Time{}, settings: defaultSettings(),
+		fullAsked: map[string]bool{}, avatarPending: map[string]bool{},
 	}
 	e.policy = newSlotPolicy(o.Desktop, func() {
 		if !e.guest {
@@ -129,6 +145,10 @@ func New(o Options) *Engine {
 	// On a phone "on screen" is reported by the app; a computer counts as
 	// present until told otherwise.
 	e.policy.foreground = o.Desktop
+	// A computer is always in a state to download history; a phone says
+	// when it is (setConditions).
+	e.hist.allowed = o.Desktop
+	e.hist.p.Phase = api.HistoryIdle
 	return e
 }
 
@@ -226,6 +246,14 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 	}
 	e.phoneRCS = loadPhoneRCS(ctx, d)
 	e.settings = loadSettings(ctx, d)
+	e.cleanDrafts(ctx, d)
+	if raw, ok, _ := d.KV(ctx, "history_completed_at"); ok {
+		var us int64
+		if _, err := fmt.Sscan(raw, &us); err == nil && us > 0 {
+			at := time.UnixMicro(us)
+			e.hist.p.LastCompleted = &at
+		}
+	}
 	_, err = os.Stat(e.signedOutMarker())
 	e.signedOut = err == nil
 	e.mu.Unlock()
@@ -285,6 +313,10 @@ func (e *Engine) Status() api.Status {
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	hist := e.hist.p
+	if !e.hist.allowed && e.settings.DownloadHistory {
+		hist.WaitingFor = e.hist.reason
+	}
 	return api.Status{
 		Conn:           e.conn,
 		HasSession:     e.phone.HasSession(),
@@ -293,7 +325,7 @@ func (e *Engine) Status() api.Status {
 		DataDir:        e.dir,
 		Open:           e.db != nil,
 		Import:         e.imp,
-		History:        api.HistoryProgress{Phase: api.HistoryIdle},
+		History:        hist,
 		Phone:          e.phoneRCS,
 		UnreadChats:    e.unread,
 		Held:           held,
@@ -344,6 +376,19 @@ func (e *Engine) Register(s *api.Server) {
 	api.Handle(s, "uiPrefs", e.uiPrefs)
 	api.Handle(s, "setUIPrefs", e.setUIPrefs)
 	api.Handle(s, "setTyping", e.setTyping)
+	api.Handle(s, "setConditions", e.setConditions)
+	api.Handle(s, "mediaFile", e.mediaFile)
+	api.Handle(s, "requestFullMedia", e.requestFullMedia)
+	api.Handle(s, "addDraftFiles", e.addDraftFiles)
+	api.Handle(s, "addDraftBytes", e.addDraftBytes)
+	api.Handle(s, "removeDraftFiles", e.removeDraftFiles)
+	api.Handle(s, "newVoicePath", e.newVoicePath)
+	api.Handle(s, "forward", e.forward)
+	api.Handle(s, "contacts", e.contacts)
+	api.Handle(s, "startChat", e.startChat)
+	api.Handle(s, "avatarFile", e.avatarFile)
+	api.Handle(s, "search", e.search)
+	api.Handle(s, "sharedItems", e.sharedItems)
 	api.Handle(s, "react", e.react)
 	api.Handle(s, "deleteMessage", e.deleteMessage)
 }

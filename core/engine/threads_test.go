@@ -423,7 +423,7 @@ func TestAGuestOnlyReads(t *testing.T) {
 		synctest.Wait()
 		for _, c := range r.phone.Calls() {
 			switch c.Method {
-			case "Connect", "ListConversations", "FetchMessages", "FetchConversation":
+			case "Connect", "ListConversations", "FetchMessages", "FetchConversation", "ListContacts", "ListTopContacts":
 			default:
 				t.Fatalf("a guest asked the phone to %s", c)
 			}

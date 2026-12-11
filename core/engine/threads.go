@@ -3,7 +3,6 @@ package engine
 import (
 	"context"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -353,10 +352,11 @@ type chatInfo struct {
 	myID  string // the id my own messages and reactions carry
 	names map[string]string
 	files map[string]map[int]string // files on this device that attachments were sent from
+	dir   string                    // the data folder (downloaded attachments are under it)
 }
 
 func (e *Engine) chatInfo(ctx context.Context, d *db.DB, convID string) (chatInfo, error) {
-	info := chatInfo{me: map[string]bool{}, names: map[string]string{}}
+	info := chatInfo{me: map[string]bool{}, names: map[string]string{}, dir: e.dir}
 	c, err := d.Conversation(ctx, convID)
 	if err != nil || c == nil {
 		return info, err
@@ -398,9 +398,12 @@ func toMessage(r *db.Row, info chatInfo) api.Message {
 			Index: i, Name: a.Name, MimeType: a.MimeType, Size: a.Size, Width: a.Width, Height: a.Height,
 			HasFull: a.ID != "" && len(a.Key) > 0, HasThumbnail: a.ThumbnailID != "",
 		}
-		// A file sent from here keeps showing the file it was sent from.
-		if path := info.files[r.ID][i]; path != "" {
-			if _, err := os.Stat(path); err == nil {
+		// A file sent from here keeps showing the file it was sent from;
+		// one downloaded earlier is shown from where it was saved.
+		if path := info.files[r.ID][i]; path != "" && exists(path) {
+			att.LocalPath = path
+		} else if att.HasFull && info.dir != "" {
+			if path := mediaPath(info.dir, a.ID, a.MimeType); exists(path) {
 				att.LocalPath = path
 			}
 		}

@@ -66,9 +66,18 @@ func (e *Engine) setSettings(ctx context.Context, s api.EngineSettings) (api.Non
 		return api.None{}, err
 	}
 	e.mu.Lock()
+	was := e.settings
 	e.settings = s
 	e.mu.Unlock()
 	e.q.MarkDirty("settings")
+	if was.DownloadHistory != s.DownloadHistory {
+		if s.DownloadHistory {
+			e.maybeStartHistory()
+		} else {
+			e.stopHistory()
+		}
+		e.q.MarkDirty("progress", "status")
+	}
 	return api.None{}, nil
 }
 

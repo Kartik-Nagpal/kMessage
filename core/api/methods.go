@@ -193,6 +193,8 @@ type MediaParams struct {
 	MessageID string `json:"messageId"`
 	Index     int    `json:"index"`
 	Thumbnail bool   `json:"thumbnail"` // the preview picture instead of the file
+	// Retry (requestFullMedia): ask again though it was asked for already.
+	Retry bool `json:"retry"`
 }
 
 type AvatarParams struct {

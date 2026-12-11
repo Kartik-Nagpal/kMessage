@@ -71,6 +71,10 @@ type Phone struct {
 	ListDelay time.Duration
 	// FetchDelay is how long a page of messages takes to come back.
 	FetchDelay time.Duration
+	// EmptyPages makes the next so many requests for an older page of
+	// messages come back empty, as if the chat ended there (the real phone
+	// does this now and then).
+	EmptyPages int
 	// Contacts and TopContacts are what the contact lists return.
 	Contacts, TopContacts []gm.Contact
 	// Thumbs maps participant id to picture bytes.
@@ -436,6 +440,10 @@ func (p *Phone) FetchMessages(_ context.Context, convID string, count int, curso
 	defer func() { time.Sleep(delay) }()
 	defer p.mu.Unlock()
 	all := p.msgs[convID]
+	if cursor != nil && p.EmptyPages > 0 {
+		p.EmptyPages--
+		return &gm.MessagePage{}, nil
+	}
 	start := 0
 	if cursor != nil {
 		start = len(all)

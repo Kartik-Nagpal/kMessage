@@ -234,11 +234,12 @@ type Contact struct {
 	Color         string `json:"color"`
 }
 
-// SharedItem is one entry of a chat's Photos & Videos, Files or Links list.
+// SharedItem is one entry of a chat's Photos & Videos or Files list, or
+// (for links) a message whose text may hold a link: the app finds the links
+// in it.
 type SharedItem struct {
 	Message    Message `json:"message"`
-	Attachment int     `json:"attachment"` // index into Message.Attachments; -1 for a link
-	Link       string  `json:"link"`
+	Attachment int     `json:"attachment"` // index into Message.Attachments; -1 for links
 }
 
 // SharedItems is one page of such a list.
@@ -328,8 +329,9 @@ type BuildInfo struct {
 // ---- events ----
 
 // Dirty says that things changed and should be read again. Scopes are
-// "chats", "status", "settings", "contacts", "thread:<chat id>",
-// "draft:<chat id>", "media:<message id>" and "avatar:<photo key>".
+// "chats", "status", "settings", "contacts", "progress" (the history
+// download moved on: it is in Status), "thread:<chat id>", "draft:<chat id>",
+// "media:<message id>" and "avatar:<photo key>".
 // Several changes are merged into one Dirty, so there is never a backlog.
 type Dirty struct {
 	Scopes []string `json:"scopes"`

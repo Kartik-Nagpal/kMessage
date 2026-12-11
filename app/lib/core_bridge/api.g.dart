@@ -665,8 +665,9 @@ class ConvParams {
 }
 
 /// Dirty says that things changed and should be read again. Scopes are
-/// "chats", "status", "settings", "contacts", "thread:<chat id>",
-/// "draft:<chat id>", "media:<message id>" and "avatar:<photo key>".
+/// "chats", "status", "settings", "contacts", "progress" (the history
+/// download moved on: it is in Status), "thread:<chat id>", "draft:<chat id>",
+/// "media:<message id>" and "avatar:<photo key>".
 /// Several changes are merged into one Dirty, so there is never a backlog.
 class Dirty {
   Dirty({
@@ -991,12 +992,14 @@ class MediaParams {
     this.messageId = '',
     this.index = 0,
     this.thumbnail = false,
+    this.retry = false,
   });
 
   factory MediaParams.fromJson(Map<String, dynamic> j) => MediaParams(
         messageId: j['messageId'] as String? ?? '',
         index: (j['index'] as num?)?.toInt() ?? 0,
         thumbnail: j['thumbnail'] as bool? ?? false,
+        retry: j['retry'] as bool? ?? false,
       );
 
   final String messageId;
@@ -1006,10 +1009,14 @@ class MediaParams {
   /// the preview picture instead of the file
   final bool thumbnail;
 
+  /// Retry (requestFullMedia): ask again though it was asked for already.
+  final bool retry;
+
   Map<String, dynamic> toJson() => {
         'messageId': messageId,
         'index': index,
         'thumbnail': thumbnail,
+        'retry': retry,
       };
 }
 
@@ -1634,31 +1641,28 @@ class SetDraftParams {
       };
 }
 
-/// SharedItem is one entry of a chat's Photos & Videos, Files or Links list.
+/// SharedItem is one entry of a chat's Photos & Videos or Files list, or
+/// (for links) a message whose text may hold a link: the app finds the links
+/// in it.
 class SharedItem {
   SharedItem({
     Message? message,
     this.attachment = 0,
-    this.link = '',
   }) : message = message ?? Message();
 
   factory SharedItem.fromJson(Map<String, dynamic> j) => SharedItem(
         message: Message.fromJson(_map(j['message'])),
         attachment: (j['attachment'] as num?)?.toInt() ?? 0,
-        link: j['link'] as String? ?? '',
       );
 
   final Message message;
 
-  /// index into Message.Attachments; -1 for a link
+  /// index into Message.Attachments; -1 for links
   final int attachment;
-
-  final String link;
 
   Map<String, dynamic> toJson() => {
         'message': message.toJson(),
         'attachment': attachment,
-        'link': link,
       };
 }
 
@@ -2310,10 +2314,10 @@ class Engine {
   Future<void> refreshFolder({String convId = '', bool on = false}) async => await transport.call('refreshFolder', {'convId': convId, 'on': on});
 
   /// Downloads an attachment (or its preview) and gives its path. Answers at once when it is already here.
-  Future<PathResult> mediaFile({String messageId = '', int index = 0, bool thumbnail = false}) async => PathResult.fromJson(_map(await transport.call('mediaFile', {'messageId': messageId, 'index': index, 'thumbnail': thumbnail})));
+  Future<PathResult> mediaFile({String messageId = '', int index = 0, bool thumbnail = false, bool retry = false}) async => PathResult.fromJson(_map(await transport.call('mediaFile', {'messageId': messageId, 'index': index, 'thumbnail': thumbnail, 'retry': retry})));
 
   /// Asks the phone to upload the full file of an attachment it only sent a preview for.
-  Future<void> requestFullMedia({String messageId = '', int index = 0, bool thumbnail = false}) async => await transport.call('requestFullMedia', {'messageId': messageId, 'index': index, 'thumbnail': thumbnail});
+  Future<void> requestFullMedia({String messageId = '', int index = 0, bool thumbnail = false, bool retry = false}) async => await transport.call('requestFullMedia', {'messageId': messageId, 'index': index, 'thumbnail': thumbnail, 'retry': retry});
 
   /// The picture for a chat or person if it is here, and makes sure it gets fetched if not.
   Future<PathResult> avatarFile({String photoKey = ''}) async => PathResult.fromJson(_map(await transport.call('avatarFile', {'photoKey': photoKey})));

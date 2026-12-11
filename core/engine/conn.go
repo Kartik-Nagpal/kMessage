@@ -135,6 +135,7 @@ func (e *Engine) onState(ev gm.Event) {
 func (e *Engine) onConnected(was api.ConnState) {
 	e.signalWants()
 	e.pump() // messages that waited for the connection
+	e.resumeAvatars()
 	e.goSafely(func() {
 		if err := e.catchUp(e.ctx); err != nil {
 			e.log.Warn().Err(err).Msg("catching up after connecting failed")
@@ -145,6 +146,8 @@ func (e *Engine) onConnected(was api.ConnState) {
 		if d, err := e.opened(); err == nil {
 			e.runPendingReads(d)
 		}
+		e.refreshContacts(false)
+		e.maybeStartHistory()
 	})
 }
 

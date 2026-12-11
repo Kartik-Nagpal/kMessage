@@ -27,6 +27,9 @@ type rig struct {
 	q     *api.Queue
 	dir   string
 	guest bool
+	// history lets the background history download run (off in most
+	// tests, which count the requests of what they test).
+	history bool
 }
 
 // start makes an engine on a fake phone and opens it. The caller is inside
@@ -43,7 +46,7 @@ func start(t *testing.T, desktop bool, prepare ...func(*rig)) *rig {
 
 func (r *rig) open(desktop bool) {
 	r.t.Helper()
-	r.e = New(Options{Dir: r.dir, Phone: r.phone, Queue: r.q, Log: zerolog.Nop(), Desktop: desktop, Guest: r.guest})
+	r.e = New(Options{Dir: r.dir, Phone: r.phone, Queue: r.q, Log: zerolog.Nop(), Desktop: desktop, Guest: r.guest, NoHistory: !r.history})
 	if _, err := r.e.Open(bg, api.OpenParams{}); err != nil {
 		r.t.Fatal(err)
 	}
@@ -333,4 +336,14 @@ func TestAKeyringLockedSessionIsNotASignOut(t *testing.T) {
 			t.Fatalf("effects: %s", got)
 		}
 	})
+}
+
+// Every call the app can make is served by the engine, except those that
+// belong to later steps (and selfCheck, which the library answers itself).
+func TestEveryCallIsServed(t *testing.T) {
+	s := api.NewServer()
+	New(Options{Dir: t.TempDir(), Phone: gmfake.New(), Queue: api.NewQueue(), Log: zerolog.Nop()}).Register(s)
+	if got := strings.Join(s.Missing(), " "); got != "selfCheck checkForUpdate applyUpdate" {
+		t.Fatalf("not served: %s", got)
+	}
 }

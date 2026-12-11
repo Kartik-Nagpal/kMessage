@@ -522,3 +522,39 @@ func (d *DB) UnreadIDs(ctx context.Context) (map[string]bool, error) {
 	}
 	return out, err
 }
+
+// Sync is how much of one chat's history is here.
+type Sync struct {
+	ConvID  string
+	TailID  string // where to continue towards the start ("" before the first page)
+	TailTs  int64
+	Done    bool  // the start of the chat has been reached
+	HeadTs  int64 // newest message time fetched from the top (µs)
+	Fetched int64
+}
+
+// SyncStates returns the history state of every chat that has one.
+func (d *DB) SyncStates(ctx context.Context) (map[string]*Sync, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT conv_id, tail_id, tail_ts, done, head_ts, fetched FROM sync_state`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]*Sync{}
+	for rows.Next() {
+		var s Sync
+		if err := rows.Scan(&s.ConvID, &s.TailID, &s.TailTs, &s.Done, &s.HeadTs, &s.Fetched); err != nil {
+			return nil, err
+		}
+		out[s.ConvID] = &s
+	}
+	return out, rows.Err()
+}
+
+// SaveSync stores a chat's history state.
+func (d *DB) SaveSync(ctx context.Context, s *Sync) error {
+	_, err := d.w.ExecContext(ctx, `INSERT INTO sync_state (conv_id, tail_id, tail_ts, done, head_ts, fetched) VALUES (?,?,?,?,?,?)
+ON CONFLICT(conv_id) DO UPDATE SET tail_id = excluded.tail_id, tail_ts = excluded.tail_ts, done = excluded.done,
+  head_ts = excluded.head_ts, fetched = excluded.fetched`, s.ConvID, s.TailID, s.TailTs, b2i(s.Done), s.HeadTs, s.Fetched)
+	return err
+}

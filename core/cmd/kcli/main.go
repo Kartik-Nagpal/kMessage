@@ -51,9 +51,12 @@ commands:
   status                       show session info and connection state
   dbcheck                      check the SQLite built into this binary (no phone needed)
   import                       move the old app's cache.db in -data into the new database (no phone needed)
-  sync [-archive] [-tail]      run the engine against the phone until it has caught up (reads only; see -session)
+  sync [-archive] [-history] [-tail]
+                               run the engine against the phone until it has caught up (reads only; see -session)
   chats [-folder F] [-show]    what the engine has stored (no phone needed)
   diff OLD_CACHE.DB            compare what the engine has stored with the old app's cache (no phone needed)
+  search TEXT... [-conv ID]    search stored messages and chat names (no phone needed; text shown only with -show)
+  export CONV [-out FILE]      write a conversation's stored messages to a file, one JSON object per line (no phone needed)
   list [-n N] [-folder F]      list conversations (F = inbox|archive|spam)
   history CONV [-n N]          show recent messages in a conversation
   tail [-log FILE]             connect and stream live events (use for session soak tests)
@@ -140,6 +143,10 @@ func main() {
 		err = cmdChats(ctx, log, args)
 	case "diff":
 		err = cmdDiff(ctx, log, args)
+	case "search":
+		err = cmdSearch(ctx, log, args)
+	case "export":
+		err = cmdExport(ctx, log, args)
 	case "pair":
 		err = cmdPair(ctx, core, args)
 	case "status":

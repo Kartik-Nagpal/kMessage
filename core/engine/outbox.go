@@ -549,21 +549,6 @@ func (e *Engine) reconcile(d *db.DB, o db.Out) {
 	})
 }
 
-// fileOf returns a file on this device holding an attachment's content, or
-// "" if there is none.
-func (e *Engine) fileOf(ctx context.Context, d *db.DB, m *db.Row, idx int) (string, error) {
-	files, err := d.LocalFiles(ctx, m.ConversationID)
-	if err != nil {
-		return "", err
-	}
-	if path := files[m.ID][idx]; path != "" {
-		if _, err := os.Stat(path); err == nil {
-			return path, nil
-		}
-	}
-	return "", nil
-}
-
 // ---- acting on messages the phone has ----
 
 // react adds my reaction with this emoji, or removes it if it is already
@@ -776,8 +761,7 @@ func (e *Engine) editScheduled(ctx context.Context, p api.MessageParams) (api.Dr
 		draft.Files = append(draft.Files, o.FilePath)
 		err = d.SetDraftFiles(ctx, o.ConvID, draft.Files)
 	} else {
-		draft.Text = o.Text
-		err = d.SetDraft(ctx, o.ConvID, o.Text, o.ReplyToID)
+		err = d.SetDraft(ctx, o.ConvID, afterDraft(draft.Text, o.Text), o.ReplyToID)
 	}
 	if err != nil {
 		return api.Draft{}, err
