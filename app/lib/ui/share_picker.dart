@@ -32,7 +32,8 @@ class _SharePickerState extends State<SharePicker> {
     final share = s.pendingShare;
     final q = _query.trim().toLowerCase();
     final chats = [
-      for (final c in [...s.pinnedConversations, ...s.conversations])
+      // Archived chats are found by searching; they aren't listed otherwise.
+      for (final c in [...s.pinnedConversations, ...s.conversations, if (q.isNotEmpty) ...s.archivedConversations])
         if (!c.readOnly &&
             (q.isEmpty ||
                 c.name.toLowerCase().contains(q) ||

@@ -10,6 +10,7 @@ import 'package:kmessage/data/models.dart';
 import 'package:kmessage/state/app_state.dart';
 import 'package:kmessage/ui/app_scope.dart';
 import 'package:kmessage/ui/conversation_view.dart';
+import 'package:kmessage/ui/share_picker.dart';
 import 'package:path/path.dart' as p;
 
 /// Downloads write a file, as the real core does.
@@ -118,6 +119,20 @@ void main() {
     await t.tapAt(const Offset(5, 5));
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('the picker finds an archived chat by searching, but doesn\'t list it', (t) async {
+    db.upsertConversations([
+      Conversation({'id': 'arch', 'name': 'Old Thread', 'archived': true, 'lastMessageAt': '2025-01-01T00:00:00Z'}),
+    ]);
+    final s = make();
+    s.setPendingShare(const ShareDraft(text: 'hello', title: 'Forward to…'));
+    await t.pumpWidget(AppScope(state: s, child: const CupertinoApp(home: SharePicker())));
+    await t.pump();
+    expect(find.text('Old Thread'), findsNothing);
+    await t.enterText(find.byKey(const ValueKey('share-search')), 'old');
+    await t.pump();
+    expect(find.byKey(const ValueKey('share-to-arch')), findsOneWidget);
   });
 
   testWidgets('Forward… in a message\'s menu opens the chat picker; the text lands in the picked chat', (t) async {

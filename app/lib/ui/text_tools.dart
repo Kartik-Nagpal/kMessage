@@ -201,6 +201,22 @@ class SentenceCapitalizer extends TextInputFormatter {
   TextEditingValue formatEditUpdate(TextEditingValue oldValue, TextEditingValue newValue) {
     final old = oldValue.text, now = newValue.text;
 
+    // A fast typist's next key can reach the platform's text field before
+    // our capital does: its update then still has the lowercase letter
+    // ("de" where we hold "D"). Taken as is, the capital is lost, and when
+    // the platform catches up, so is the new letter. Put the capital back
+    // into that update instead.
+    final cap = _capitalizedAt;
+    if (cap != null &&
+        now.length > old.length &&
+        cap < old.length &&
+        now[cap] != old[cap] &&
+        now[cap].toUpperCase() == old[cap] &&
+        now.substring(0, cap) == old.substring(0, cap) &&
+        now.substring(cap + 1).startsWith(old.substring(cap + 1))) {
+      return newValue.copyWith(text: now.substring(0, cap) + old[cap] + now.substring(cap + 1));
+    }
+
     // Backspace right after we capitalized: remember they didn't want it.
     if (_capitalizedAt != null && now.length == old.length - 1) {
       final at = _capitalizedAt!;
