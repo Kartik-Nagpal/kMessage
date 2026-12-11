@@ -90,7 +90,7 @@ func (e *Engine) setConditions(_ context.Context, p api.ConditionsParams) (api.N
 
 // maybeStartHistory starts a run if history is wanted, allowed and possible.
 func (e *Engine) maybeStartHistory() {
-	if e.noHist || e.guest || e.offline || !e.phone.HasSession() {
+	if e.noHist || e.offline || !e.phone.HasSession() {
 		return
 	}
 	e.mu.Lock()

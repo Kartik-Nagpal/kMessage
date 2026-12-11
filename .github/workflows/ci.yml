@@ -43,7 +43,9 @@ jobs:
         working-directory: core
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - name: Vet
-        run: core/build.sh vet
+        run: |
+          core/build.sh vet
+          KCORE_TAGS=kcoretest core/build.sh vet   # the test build (fake phone inside) must keep compiling
       - name: Test
         run: core/build.sh test
       - name: Test for data races (the engine and what it is built on)
@@ -93,6 +95,10 @@ jobs:
         run: |
           ../core/build.sh lib "$RUNNER_TEMP/libkcore.so"
           KCORE_LIB="$RUNNER_TEMP/libkcore.so" flutter test test/integration
+          # The whole stack against the fake phone built into the library:
+          # send, fail, retry, receive, download, search. Nothing leaves the runner.
+          KCORE_TAGS=kcoretest ../core/build.sh lib "$RUNNER_TEMP/libkcore_fake.so"
+          KCORE_LIB="$RUNNER_TEMP/libkcore_fake.so" flutter test test/integration/fake_phone_test.dart
       - name: Build
         working-directory: app
         run: flutter build linux --release -t lib/main_$VARIANT.dart --dart-define=KM_VARIANT=$VARIANT
