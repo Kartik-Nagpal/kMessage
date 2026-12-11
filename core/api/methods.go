@@ -245,6 +245,7 @@ var Methods = []Method{
 	def[PairParams, None]("pair", Op, "Signs in with Google cookies and pairs with the phone. The emoji to confirm arrives as a pair_emoji effect."),
 	def[None, None]("unpair", Op, "Removes this device from the Google account and forgets the sign-in. Chats and history stay."),
 	def[None, None]("shutdown", Async, "Stops the engine and closes the database, for quitting or replacing the app."),
+	def[None, None]("simulateSignOut", Async, "For trying out the signed-out state (debug builds offer it): behaves as if Google had signed this device out, until the next successful connection."),
 
 	// -- what the user is looking at --
 	def[PresenceParams, None]("setPresence", Sync, "Tells the engine whether the app is on screen and which chat is showing. Call on every change, in order."),

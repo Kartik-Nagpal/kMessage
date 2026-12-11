@@ -7,8 +7,12 @@ import 'package:flutter/widgets.dart';
 
 import '../core_bridge/engine.dart';
 import 'chat_list.dart';
+import '../services/audio_playback.dart';
+import '../services/device_conditions.dart';
+import '../services/voice_recorder.dart';
 import 'composer.dart';
 import 'connection.dart';
+import 'contacts.dart';
 import 'media.dart';
 import 'nav.dart';
 import 'search.dart';
@@ -19,6 +23,7 @@ export '../core_bridge/engine.dart';
 export 'chat_list.dart';
 export 'composer.dart';
 export 'connection.dart';
+export 'contacts.dart';
 export 'media.dart';
 export 'models.dart';
 export 'nav.dart';
@@ -33,7 +38,8 @@ class App {
         nav = NavStore(),
         threads = ThreadStores(engine),
         media = MediaStore(engine, grabFrame: grabFrame),
-        search = SearchStore(engine) {
+        search = SearchStore(engine),
+        contacts = ContactsStore(engine) {
     chats = ChatListStore(engine, onError: connection.showError);
     composers = ComposerStores(engine, onError: connection.showError);
   }
@@ -45,8 +51,28 @@ class App {
   final ThreadStores threads;
   final MediaStore media;
   final SearchStore search;
+  final ContactsStore contacts;
   late final ChatListStore chats;
   late final ComposerStores composers;
+
+  /// The in-chat audio player (voice messages, audio files).
+  late final AudioPlayback audio = AudioPlayback();
+
+  /// Records voice messages; swapped out in tests.
+  VoiceRecorder recorder = SystemVoiceRecorder();
+
+  /// Longest voice message; recording stops there.
+  static const maxVoiceMessage = Duration(minutes: 5);
+
+  /// Whether the device is in a state to download history (Android: on
+  /// Wi-Fi and charging). The engine is told whenever it changes.
+  late final DeviceConditions conditions = DeviceConditions()..addListener(_onConditions);
+
+  void _onConditions() {
+    engine
+        .setConditions(historyAllowed: conditions.backfillAllowed, reason: conditions.reason)
+        .catchError((Object _) {});
+  }
 
   StreamSubscription<Dirty>? _dirty;
   StreamSubscription<Effect>? _effects;
@@ -60,6 +86,7 @@ class App {
     _effects = engine.effects.listen(connection.onEffect);
     nav.addListener(_report);
     _report();
+    conditions.start(); // (does nothing on a computer: history may always download)
   }
 
   void _onDirty(Dirty d) {
@@ -83,6 +110,8 @@ class App {
           media.changed(id);
         case 'avatar':
           media.avatarChanged(id);
+        case 'contacts':
+          contacts.changed();
       }
     }
   }
@@ -197,6 +226,7 @@ class App {
     _dirty?.cancel();
     _effects?.cancel();
     nav.removeListener(_report);
+    conditions.dispose();
   }
 }
 

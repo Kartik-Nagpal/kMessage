@@ -256,6 +256,7 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 	e.phoneRCS = loadPhoneRCS(ctx, d)
 	e.settings = loadSettings(ctx, d)
 	e.cleanDrafts(ctx, d)
+	e.hist.p.MessagesStored, _ = d.MessageCount(ctx)
 	if raw, ok, _ := d.KV(ctx, "history_completed_at"); ok {
 		var us int64
 		if _, err := fmt.Sscan(raw, &us); err == nil && us > 0 {
@@ -373,6 +374,7 @@ func (e *Engine) Register(s *api.Server) {
 	api.Handle(s, "setPresence", e.setPresence)
 	api.Handle(s, "userActivity", func(context.Context, api.None) (api.None, error) { e.policy.touch(); return api.None{}, nil })
 	api.Handle(s, "wake", e.wake)
+	api.Handle(s, "simulateSignOut", e.simulateSignOut)
 
 	api.Handle(s, "chatList", e.chatList)
 	api.Handle(s, "chat", e.chat)
@@ -479,6 +481,13 @@ func (e *Engine) connected() bool {
 // fail tells the user that something they asked for didn't happen.
 func (e *Engine) fail(text string) {
 	e.q.Effect(api.Effect{Type: api.EffectError, Text: text})
+}
+
+// simulateSignOut behaves as if Google had signed this device out (for
+// trying out that state; debug builds of the app offer it).
+func (e *Engine) simulateSignOut(context.Context, api.None) (api.None, error) {
+	e.onPush(gm.Event{Kind: gm.EvState, State: gm.StateReauthRequired, Detail: "simulated", At: time.Now()})
+	return api.None{}, nil
 }
 
 func (e *Engine) setPresence(_ context.Context, p api.PresenceParams) (api.None, error) {

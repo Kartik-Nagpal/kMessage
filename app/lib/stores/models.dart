@@ -35,6 +35,28 @@ extension MessageX on Message {
   }
 }
 
+extension ContactX on Contact {
+  /// What two spellings of a number share: its digits, the last ten if
+  /// there are more, so +1 (555) 123-4567 and 5551234567 are one person.
+  String get key {
+    final digits = number.replaceAll(RegExp(r'[^0-9]'), '');
+    return digits.length > 10 ? digits.substring(digits.length - 10) : digits;
+  }
+}
+
+/// A file being attached, as a message with one attachment, so the tiles
+/// that show attachments can show it before it is sent.
+Message draftAttachment(String path) {
+  final name = path.split(RegExp(r'[/\\]')).last;
+  return Message(
+    id: 'draft-${path.hashCode}',
+    key: 'draft-${path.hashCode}',
+    fromMe: true,
+    local: true,
+    attachments: [Attachment(name: name, mimeType: mimeForName(name), localPath: path, hasFull: true)],
+  );
+}
+
 extension AttachmentX on Attachment {
   bool get isImage => mimeType.startsWith('image/');
   bool get isVideo => mimeType.startsWith('video/');

@@ -54,6 +54,17 @@ class NavStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Bumped when a chat is opened from outside the window (a notification
+  /// was clicked). A UI variant watches it to bring the chat to the front
+  /// of whatever page it has open.
+  int outsideOpens = 0;
+
+  /// Opens a chat because of something outside the window.
+  void openFromOutside(String convId) {
+    outsideOpens++;
+    select(convId);
+  }
+
   void clearHighlight() {
     if (highlightMessageId == null) return;
     highlightMessageId = null;

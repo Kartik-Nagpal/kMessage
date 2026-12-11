@@ -12,16 +12,23 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../core_bridge/engine.dart';
+import '../stores/nav.dart' show ShareDraft;
 import 'effects.dart';
 import 'timing.dart';
 
 class AndroidBridge {
-  AndroidBridge(this.engine, this.pump, {MethodChannel? wake, this.shown = const Duration(seconds: 15)})
-      : _wake = wake ?? const MethodChannel('kmessage/wake');
+  AndroidBridge(this.engine, this.pump,
+      {MethodChannel? wake, MethodChannel? android, this.shown = const Duration(seconds: 15)})
+      : _wake = wake ?? const MethodChannel('kmessage/wake'),
+        _android = android ?? const MethodChannel('kmessage/android');
 
   final Engine engine;
   final EffectsPump pump;
-  final MethodChannel _wake;
+  final MethodChannel _wake, _android;
+
+  /// A picture chosen on the keyboard (its clipboard, a GIF, a sticker),
+  /// already copied to a file by MainActivity; null if it couldn't be read.
+  void Function(String? path)? onContentInserted;
 
   /// How long to wait for the notifications of one wake-up to be shown.
   final Duration shown;
@@ -47,6 +54,53 @@ class AndroidBridge {
     _wake.setMethodCallHandler((call) async {
       if (call.method == 'wake') unawaited(onWake());
     });
+    _android.setMethodCallHandler((call) async {
+      if (call.method == 'contentInserted') onContentInserted?.call((call.arguments as Map?)?['path'] as String?);
+    });
+  }
+
+  /// The chat of a notification tapped while the app was closed, once.
+  Future<String?> takeTappedChat() async {
+    try {
+      final id = await _android.invokeMethod<String>('takeTappedChat');
+      return (id == null || id.isEmpty) ? null : id;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /// What another app shared into kMessage (Android's share sheet), once.
+  Future<ShareDraft?> takeShared() async {
+    try {
+      final m = await _android.invokeMapMethod<String, dynamic>('takeShared');
+      if (m == null) return null;
+      final share = ShareDraft(
+        paths: [for (final p in (m['paths'] as List? ?? const [])) p as String],
+        text: m['text'] as String? ?? '',
+      );
+      return share.isEmpty ? null : share;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // Settings page helpers.
+  Future<bool> listenerEnabled() async => await _android.invokeMethod<bool>('listenerEnabled') ?? false;
+  Future<void> openListenerSettings() => _android.invokeMethod('openListenerSettings');
+  Future<void> openGoogleMessagesNotifications() => _android.invokeMethod('openGoogleMessagesNotifications');
+  Future<void> openBatterySettings() => _android.invokeMethod('openBatterySettings');
+  Future<bool> hideGoogle() async => await _android.invokeMethod<bool>('getHideGoogle') ?? true;
+  Future<void> setHideGoogle(bool v) => _android.invokeMethod('setHideGoogle', v);
+
+  /// A notification action (Reply, Mark as Read) is about to run: keep the
+  /// process online while it does. (The engine itself replaces a connection
+  /// that has long been silent before acting.)
+  Future<void> startSync() async {
+    try {
+      await _android.invokeMethod('startSync');
+    } catch (e) {
+      debugPrint('startSync failed');
+    }
   }
 
   /// One wake-up. [fresh]: the app was just started by it and is already

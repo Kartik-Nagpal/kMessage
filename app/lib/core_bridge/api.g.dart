@@ -2160,6 +2160,9 @@ class Engine {
   /// Stops the engine and closes the database, for quitting or replacing the app.
   Future<void> shutdown() async => await transport.call('shutdown', const {});
 
+  /// For trying out the signed-out state (debug builds offer it): behaves as if Google had signed this device out, until the next successful connection.
+  Future<void> simulateSignOut() async => await transport.call('simulateSignOut', const {});
+
   /// Tells the engine whether the app is on screen and which chat is showing. Call on every change, in order.
   Future<void> setPresence({bool foreground = false, String visibleConvId = ''}) async => await transport.call('setPresence', {'foreground': foreground, 'visibleConvId': visibleConvId});
 

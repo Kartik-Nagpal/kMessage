@@ -348,6 +348,26 @@ func TestEveryCallIsServed(t *testing.T) {
 	}
 }
 
+// Debug builds offer "Simulate sign-out": the engine behaves as if Google
+// had signed the device out, until it connects again.
+func TestSimulatedSignOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t, true)
+		r.effects()
+		_, err := r.e.simulateSignOut(bg, api.None{})
+		ok(t, err)
+		synctest.Wait()
+		if got := fmt.Sprint(r.effects()); got != "[signed_out]" || !r.e.Status().SignedOut {
+			t.Fatalf("effects %s, signed out %v", got, r.e.Status().SignedOut)
+		}
+		r.phone.SetState(gm.StateConnected, "")
+		synctest.Wait()
+		if r.e.Status().SignedOut {
+			t.Fatal("still signed out after connecting")
+		}
+	})
+}
+
 // The dev tool reads a data folder beside the app that is running on it:
 // without taking the folder, and without writing a byte.
 func TestReadingBesideARunningEngine(t *testing.T) {
