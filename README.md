@@ -1,5 +1,10 @@
 # kMessage
 
+> **This branch (`rebuild/engine`) is a rebuild in progress.** The app here is a placeholder that
+> only checks that the core loads; the working app is on the release tags. The text below still
+> describes the released app and is rewritten when the rebuild is finished. What the rebuild is and
+> how far it has got: `docs/protocol-notes.md` and the commit log.
+
 ![kMessage on Linux: chat list with pinned conversations, and an open group chat](docs/screenshot.png)
 
 *Screenshot with made-up demo data.*
