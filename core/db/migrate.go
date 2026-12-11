@@ -5,7 +5,7 @@ import "fmt"
 // migrations[i] takes the schema from version i to i+1. Versions only go
 // forward: an update never has to undo one. Never edit a step that has
 // shipped; add a new one.
-var migrations = []string{}
+var migrations []string // filled in schema.go
 
 func (d *DB) migrate() error {
 	var v int
