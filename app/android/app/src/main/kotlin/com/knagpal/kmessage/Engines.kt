@@ -39,6 +39,8 @@ object Engines {
                 when (call.method) {
                     // Dart caught up after a wake: Google's notifications can go.
                     "drained" -> GmListener.dismissPending()
+                    // The catch-up is over, whether it worked or not.
+                    "syncDone" -> SyncService.stop()
                 }
                 result.success(null)
             }

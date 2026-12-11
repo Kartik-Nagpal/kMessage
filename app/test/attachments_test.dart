@@ -66,9 +66,12 @@ void main() {
     final core = FakeCore();
     final s = make(core, dismissed);
     await s.select('c');
-    expect(dismissed, ['c']);
-    await s.onFocus();
+    // On opening, and again once it has loaded (anything notified meanwhile).
     expect(dismissed, ['c', 'c']);
+    dismissed.clear();
+    await s.onFocus();
+    expect(dismissed, ['c']);
+    dismissed.clear();
     // Read on the phone: the conversation comes back no longer unread.
     core.ctrl.add({
       'kind': 'conversation',
@@ -78,7 +81,7 @@ void main() {
       'kind': 'conversation',
       'conversation': {'id': 'd', 'name': 'D', 'unread': false},
     });
-    expect(dismissed, ['c', 'c', 'd']);
+    expect(dismissed, ['d']);
     s.dispose();
   });
 

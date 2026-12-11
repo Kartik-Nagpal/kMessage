@@ -256,15 +256,24 @@ Messages as on desktop. Each device pairs separately, but Google keeps only one 
 **Background notifications** (Settings → Background notifications). kMessage has no push
 service of its own, so:
 1. Turn on **Notification access** for kMessage. Android then keeps kMessage's process running,
-   and kMessage starts its connection there (also after a reboot or update), so messages
-   normally arrive live even with the app closed and the phone locked.
-2. If the connection has dropped anyway, each Google Messages message notification wakes
-   kMessage (`GmListener.kt`): a short foreground service reconnects, the server replays what
-   was missed, and kMessage notifies. Google's notification is dismissed only after that
-   catch-up succeeds, so a failed fetch never hides a message. The listener only looks at the
+   and kMessage starts its connection there (also after a reboot or update). While no other
+   device has taken Google's active slot (see [One active device](#one-active-device)), messages
+   arrive live even with the app closed and the phone locked.
+2. Otherwise (kMessage is also running on a computer, or the connection dropped), each Google
+   Messages message notification wakes kMessage (`GmListener.kt`): a short foreground service
+   ("Checking for new messages") runs while kMessage takes the active slot or reconnects,
+   fetches what arrived and notifies. kMessage ends the service as soon as that is done (30 s
+   after the last wake-up at most). Google's notification is dismissed only after the catch-up
+   succeeds, so a failed fetch never hides a message. The listener only looks at the
    notification's package and category, never its content.
 3. Set Google Messages' message notifications to **Silent** (not Off, or the listener can't see
    them), and kMessage's battery use to **Unrestricted**.
+
+Each chat has one notification listing its unread messages in the order they were sent, with the
+newest message's time, even when they reach kMessage out of order (a burst after a catch-up is
+sorted first). It is removed when you open the chat, when the chat is read on another kMessage
+device, and when you read it in Google Messages on the phone (Google Messages taking its own
+notification down makes kMessage refresh). Opening kMessage also runs a catch-up.
 
 Notifications have inline **Reply** and **Mark as Read**. Replayed messages newer than the last
 one seen notify once each, even across restarts. Data lives in the app's private storage.

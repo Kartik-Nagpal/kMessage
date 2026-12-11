@@ -820,6 +820,7 @@ class AppState extends ChangeNotifier {
       final res = await core.call('listConversations', {'count': 150}) as List?;
       final convs = [for (final c in res ?? const []) Conversation(c as Map<String, dynamic>)];
       for (final c in convs) {
+        _dismissIfRead(c, wasUnread: _convs[c.id]?.unread ?? false);
         _convs[c.id] = c;
       }
       db.upsertConversations(convs);
@@ -956,6 +957,11 @@ class AppState extends ChangeNotifier {
     await ensureActive();
     await _fetchLatest(t);
     _markRead(convId);
+    // Anything notified while it was opening (a cold start from a tap).
+    if (selectedId == convId && focused) {
+      _notifiedAt.remove(convId);
+      dismissNotification(convId);
+    }
   }
 
   Thread _threadFor(String convId) => _threads.putIfAbsent(convId, () {
@@ -1342,7 +1348,7 @@ class AppState extends ChangeNotifier {
       case 'conversation':
         final c = Conversation(e['conversation'] as Map<String, dynamic>);
         // Read on the phone or another device: drop our notification too.
-        if ((_convs[c.id]?.unread ?? false) && !c.unread) dismissNotification(c.id);
+        _dismissIfRead(c, wasUnread: _convs[c.id]?.unread ?? false);
         _convs[c.id] = c;
         // A chat we were asked to mark read before we knew it.
         if (_deferredReads.contains(c.id) && conn == ConnState.connected && !(_deferredTimer?.isActive ?? false)) {
@@ -1413,8 +1419,7 @@ class AppState extends ChangeNotifier {
 
   /// Shows a notification (replaceable in tests).
   @visibleForTesting
-  Future<void> Function({required String convId, required String title, required String body, required bool sound})
-      notify = Notifier.instance.show;
+  Future<void> Function(ChatNotice n) notify = Notifier.instance.show;
 
   /// Removes a chat's notification (replaceable in tests).
   @visibleForTesting
@@ -1432,30 +1437,89 @@ class AppState extends ChangeNotifier {
     return now;
   }
 
+  /// How long replayed messages are gathered before notifying, so a burst
+  /// (after a reconnect or taking the session back) goes out in the order
+  /// the messages were sent.
+  static const replayWindow = Duration(milliseconds: 400);
+  final List<Message> _replayed = [];
+  Timer? _replayTimer;
+
   void _maybeNotify(Message m, {bool old = false}) {
     if (m.fromMe || m.status != 'received') return;
-    final unseen = m.timestamp.isAfter(_notifyMark);
-    if (unseen) {
-      _notifyMark = m.timestamp.toUtc();
-      db.setKv('notify_mark', _notifyMark.toIso8601String());
+    if (old) {
+      _replayed.add(m);
+      _replayTimer ??= Timer(replayWindow, _flushReplayed);
+      return;
     }
-    // Not new: replayed history, or a live update to an older message (e.g. a
-    // full-size picture the phone uploaded on request). A just-arrived message
-    // that raced an even newer one still notifies.
-    if (!unseen && (old || DateTime.now().difference(m.timestamp) > const Duration(minutes: 2))) return;
+    final unseen = m.timestamp.isAfter(_notifyMark);
+    if (unseen) _setNotifyMark(m.timestamp);
+    // Not new: a live update to an older message (e.g. a full-size picture
+    // the phone uploaded on request). A just-arrived message that raced an
+    // even newer one still notifies.
+    if (!unseen && DateTime.now().difference(m.timestamp) > const Duration(minutes: 2)) return;
+    _notifyFor(m);
+  }
+
+  /// Replayed messages newer than the mark arrived while we weren't
+  /// listening and still deserve a notification. Each is judged against the
+  /// mark as it was before the burst (the server may replay newest first),
+  /// and they go out oldest first.
+  void _flushReplayed() {
+    _replayTimer = null;
+    final mark = _notifyMark;
+    final batch = List.of(_replayed)..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    _replayed.clear();
+    for (final m in batch) {
+      if (!m.timestamp.isAfter(mark)) continue;
+      if (m.timestamp.isAfter(_notifyMark)) _setNotifyMark(m.timestamp);
+      _notifyFor(m);
+    }
+  }
+
+  void _setNotifyMark(DateTime t) {
+    _notifyMark = t.toUtc();
+    db.setKv('notify_mark', _notifyMark.toIso8601String());
+  }
+
+  /// Newest notified message per chat (this run), to clear the notification
+  /// once the chat is reported read.
+  final Map<String, DateTime> _notifiedAt = {};
+
+  void _notifyFor(Message m) {
     if (!settings.notifications || m.isTombstone || m.isDeleted) return;
     if (!_notified.add(m.id)) return; // once per message
     if (_muted.contains(m.conversationId)) return;
     if (focused && selectedId == m.conversationId && !settings.notifyWhenFocused) return;
     final c = _convs[m.conversationId];
     final sender = m.senderName.isNotEmpty ? m.senderName : (c?.participantName(m.senderId) ?? '');
-    final title = c == null
-        ? (sender.isNotEmpty ? sender : 'New message')
-        : (c.isGroup && sender.isNotEmpty ? '$sender · ${c.name}' : c.name);
     final body = !settings.notificationPreview
         ? 'New message'
         : (m.text.isNotEmpty ? m.text : (m.media.isNotEmpty ? m.mediaLabel : 'New message'));
-    notify(convId: m.conversationId, title: title, body: body, sound: settings.notificationSound);
+    final last = _notifiedAt[m.conversationId];
+    if (last == null || m.timestamp.isAfter(last)) _notifiedAt[m.conversationId] = m.timestamp;
+    notify(ChatNotice(
+      convId: m.conversationId,
+      messageId: m.id,
+      chatName: c?.name ?? (sender.isNotEmpty ? sender : 'New message'),
+      sender: sender,
+      isGroup: c?.isGroup ?? false,
+      body: body,
+      at: m.timestamp,
+      sound: settings.notificationSound,
+    ));
+  }
+
+  /// A chat reported read (here, on the phone, on another device): its
+  /// notification goes, unless a newer message was notified since.
+  void _dismissIfRead(Conversation c, {bool wasUnread = false}) {
+    if (c.unread) return;
+    final last = _notifiedAt[c.id];
+    // Notified this run: only a report that covers that message counts.
+    // Otherwise (a notification left by an earlier run): unread → read.
+    if (last == null ? wasUnread : !c.lastMessageAt.isBefore(last)) {
+      _notifiedAt.remove(c.id);
+      dismissNotification(c.id);
+    }
   }
 
   void _error(Object e) {
@@ -1487,6 +1551,7 @@ class AppState extends ChangeNotifier {
     _deferredTimer?.cancel();
     _highlightTimer?.cancel();
     _schedTimer?.cancel();
+    _replayTimer?.cancel();
     session.dispose();
     super.dispose();
   }

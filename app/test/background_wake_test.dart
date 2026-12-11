@@ -58,7 +58,7 @@ void main() {
 
   AppState make(FakeCore core, List<String> shown) {
     final s = AppState(core, db, hasSession: true, dataDir: dir.path)..focused = false;
-    s.notify = ({required convId, required title, required body, required sound}) async => shown.add(body);
+    s.notify = (n) async => shown.add(n.body);
     return s;
   }
 
@@ -71,15 +71,57 @@ void main() {
     core.ctrl.add(msg('m1', t0.add(const Duration(seconds: 1)), old: true)); // replay of it
     core.ctrl.add(msg('m0', t0.subtract(const Duration(hours: 1)), old: true)); // history
     core.ctrl.add(msg('m2', t0.add(const Duration(seconds: 2)), old: true)); // missed while asleep
+    expect(shown.length, 1); // replays are gathered for a moment first
+    await Future<void>.delayed(AppState.replayWindow + const Duration(milliseconds: 50));
     expect(shown.length, 2);
 
     // A restart keeps the mark: replays of m2 stay quiet.
     final shown2 = <String>[];
     final again = make(core, shown2);
     core.ctrl.add(msg('m2', t0.add(const Duration(seconds: 2)), old: true));
+    await Future<void>.delayed(AppState.replayWindow + const Duration(milliseconds: 50));
     expect(shown2, isEmpty);
     s.dispose();
     again.dispose();
+  });
+
+  test('a burst replayed newest first notifies every missed message, oldest first', () async {
+    final core = FakeCore();
+    final order = <String>[];
+    final s = make(core, [])..notify = (n) async => order.add(n.messageId);
+    final t0 = DateTime.now();
+    core.ctrl.add(msg('m3', t0.add(const Duration(seconds: 3)), old: true));
+    core.ctrl.add(msg('m1', t0.add(const Duration(seconds: 1)), old: true));
+    core.ctrl.add(msg('m2', t0.add(const Duration(seconds: 2)), old: true));
+    await Future<void>.delayed(AppState.replayWindow + const Duration(milliseconds: 50));
+    expect(order, ['m1', 'm2', 'm3']);
+    s.dispose();
+  });
+
+  test('a chat reported read clears its notification, unless a newer message came since', () async {
+    final core = FakeCore();
+    final dismissed = <String>[];
+    final s = make(core, [])..dismissNotification = (id) async => dismissed.add(id);
+    final t0 = DateTime.now();
+    core.ctrl.add(msg('m1', t0.add(const Duration(seconds: 1))));
+    // A list refresh that predates the message doesn't clear it...
+    core.ctrl.add({
+      'kind': 'conversation',
+      'conversation': {'id': 'c', 'name': 'Chat', 'unread': false, 'lastMessageAt': t0.toUtc().toIso8601String()},
+    });
+    expect(dismissed, isEmpty);
+    // ...one that includes it (read on the phone) does.
+    core.ctrl.add({
+      'kind': 'conversation',
+      'conversation': {
+        'id': 'c',
+        'name': 'Chat',
+        'unread': false,
+        'lastMessageAt': t0.add(const Duration(seconds: 1)).toUtc().toIso8601String(),
+      },
+    });
+    expect(dismissed, ['c']);
+    s.dispose();
   });
 
   group('wake', () {
@@ -102,7 +144,7 @@ void main() {
       s.conn = ConnState.connected; // stale: no events for a long time
       await b.onWake();
       expect(core.calls, contains('reconnect'));
-      expect(native, ['drained']);
+      expect(native, ['drained', 'syncDone']);
     });
 
     test('session held by another device: takes it, catches up, no reconnect', () async {
@@ -117,7 +159,7 @@ void main() {
       expect(core.calls, contains('reactivate'));
       expect(core.calls, isNot(contains('reconnect')));
       expect(core.calls, contains('listConversations')); // the catch-up
-      expect(native, ['drained']);
+      expect(native, ['drained', 'syncDone']);
       s.dispose();
     });
 
@@ -130,7 +172,7 @@ void main() {
       await Future.wait([b.onWake(), b.onWake(), b.onWake()]);
       expect(core.calls, isNot(contains('reconnect')));
       // The later wakes may be for messages the first fetch missed.
-      expect(native, ['drained', 'drained']);
+      expect(native, ['drained', 'drained', 'syncDone']);
     });
 
     test('failed reconnect keeps Google\'s notification', () async {
@@ -138,7 +180,8 @@ void main() {
       final s = make(core, []);
       final b = AndroidBridge(s, wake: wake, android: android, settle: Duration.zero);
       await b.onWake();
-      expect(native, isEmpty);
+      // Google's notification stays, but the sync service is told to stop.
+      expect(native, ['syncDone']);
     });
   });
 }

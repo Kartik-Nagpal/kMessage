@@ -182,6 +182,9 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
         SystemNavigator.setFrameworkHandlesBack(!s.atRoot || Navigator.of(context).canPop());
       }
       s.onFocus();
+      // Back in the app: fetch what arrived, then Google Messages' own
+      // notifications for it can go.
+      if (Platform.isAndroid) unawaited(AndroidBridge.instance?.onWake());
       s.conditions.refresh();
       _openTappedChat();
     }

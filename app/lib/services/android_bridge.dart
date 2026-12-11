@@ -21,6 +21,7 @@ class AndroidBridge {
   final Duration settle;
   Future<void>? _running;
   bool _again = false;
+  final List<void Function()> _actions = [];
   DateTime _lastReconnect = DateTime.fromMillisecondsSinceEpoch(0);
 
   static AndroidBridge? instance;
@@ -46,10 +47,33 @@ class AndroidBridge {
   }
 
   Future<void> _run(bool fresh) async {
-    await _catchUp(fresh);
-    while (_again) {
+    try {
+      await _catchUp(fresh);
+      while (_again || _actions.isNotEmpty) {
+        if (_again) {
+          _again = false;
+          await _catchUp(false);
+        }
+        if (_actions.isNotEmpty) {
+          // Notification actions run on the fresh connection, and the sync
+          // service stays up a moment longer so their request gets out.
+          final run = List.of(_actions);
+          _actions.clear();
+          for (final a in run) {
+            a();
+          }
+          await Future<void>.delayed(settle);
+        }
+      }
+    } finally {
       _again = false;
-      await _catchUp(false);
+      // Done, or failed: either way the "Checking for new messages"
+      // service has nothing left to wait for.
+      try {
+        await _wake.invokeMethod('syncDone');
+      } catch (e) {
+        debugPrint('syncDone failed');
+      }
     }
   }
 
@@ -93,8 +117,8 @@ class AndroidBridge {
     } catch (e) {
       debugPrint('startSync failed');
     }
+    _actions.add(action);
     await onWake();
-    action();
   }
 
   /// The chat of a notification tapped while the app was closed, once.

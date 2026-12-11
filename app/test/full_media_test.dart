@@ -95,7 +95,7 @@ void main() {
     final core = FakeCore();
     final s = AppState(core, db, hasSession: true, dataDir: dir.path)..focused = false;
     final shown = <String>[];
-    s.notify = ({required convId, required title, required body, required sound}) async => shown.add(body);
+    s.notify = (n) async => shown.add(n.body);
     final old = DateTime.now().subtract(const Duration(days: 30));
     core.ctrl.add({'kind': 'message', 'message': message('m', old, [Map.of(full)])}); // live update, not replay
     expect(shown, isEmpty);
