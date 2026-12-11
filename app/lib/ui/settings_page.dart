@@ -156,11 +156,34 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                     CupertinoListTile(
                       title: const Text('Send typing indicators'),
-                      subtitle: const Text('RCS chats only'),
-                      trailing: sw(st.sendTypingIndicators, (v) => set(st.copyWith(sendTypingIndicators: v))),
+                      subtitle: Text(s.phoneTypingIndicators == false
+                          ? 'Off in Google Messages on your phone'
+                          : 'RCS chats only'),
+                      trailing: s.phoneTypingIndicators == false
+                          ? const CupertinoSwitch(key: ValueKey('typing-switch'), value: false, onChanged: null)
+                          : CupertinoSwitch(
+                              key: const ValueKey('typing-switch'),
+                              value: st.sendTypingIndicators,
+                              onChanged: (v) => set(st.copyWith(sendTypingIndicators: v))),
                     ),
                   ],
                 ),
+                if (s.phoneReadReceipts != null)
+                  CupertinoListSection.insetGrouped(
+                    header: const Text('RCS CHATS'),
+                    footer: const Text('Set in Google Messages on your phone (Settings → RCS chats). '
+                        'kMessage follows them and can’t change them.'),
+                    children: [
+                      CupertinoListTile(
+                        title: const Text('Send read receipts'),
+                        additionalInfo: Text(s.phoneReadReceipts! ? 'On' : 'Off'),
+                      ),
+                      CupertinoListTile(
+                        title: const Text('Show typing indicators'),
+                        additionalInfo: Text(s.phoneTypingIndicators! ? 'On' : 'Off'),
+                      ),
+                    ],
+                  ),
                 if (Platform.isAndroid) const AndroidSection() else CupertinoListSection.insetGrouped(
                   header: const Text('DESKTOP'),
                   footer: DesktopShell.instance == null || DesktopShell.instance!.trayShown

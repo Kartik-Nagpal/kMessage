@@ -102,6 +102,9 @@ class AppState extends ChangeNotifier {
     settings = Settings.fromJson(db.getKv('settings'));
     _loadDrafts();
     _cleanDrafts();
+    if (db.getKv('phone_rcs') case final saved?) {
+      applyPhoneSettings(jsonDecode(saved) as Map<String, dynamic>, save: false);
+    }
     avatars = AvatarCache(
       core: core,
       db: db,
@@ -1649,8 +1652,30 @@ class AppState extends ChangeNotifier {
     return _deliver(pending);
   }
 
+  /// The phone's own RCS settings (Google Messages → RCS chats), as last
+  /// reported; null until it has reported them. They can't be changed from
+  /// here, so kMessage shows them and goes along with them.
+  bool? phoneReadReceipts;
+  bool? phoneTypingIndicators;
+
+  /// Takes the core's `settings` event (and the copy saved from last time).
+  void applyPhoneSettings(Map<String, dynamic> s, {bool save = true}) {
+    if (s['hasRcs'] != true) return;
+    final receipts = s['sendReadReceipts'] == true;
+    final typing = s['showTypingIndicators'] == true;
+    if (receipts == phoneReadReceipts && typing == phoneTypingIndicators) return;
+    phoneReadReceipts = receipts;
+    phoneTypingIndicators = typing;
+    if (save) {
+      db.setKv('phone_rcs',
+          jsonEncode({'hasRcs': true, 'sendReadReceipts': receipts, 'showTypingIndicators': typing}));
+    }
+    notifyListeners();
+  }
+
   void setTyping(String convId, bool typing) {
-    if (typing && !settings.sendTypingIndicators) return;
+    // Off here, or off on the phone (which then wouldn't show theirs either).
+    if (typing && (!settings.sendTypingIndicators || phoneTypingIndicators == false)) return;
     core.call('setTyping', {'convId': convId, 'typing': typing}).catchError((_) => null);
   }
 
@@ -1703,6 +1728,9 @@ class AppState extends ChangeNotifier {
         final m = Message(e['message'] as Map<String, dynamic>);
         _onMessage(m);
         _maybeNotify(m, old: e['isOld'] == true);
+      case 'settings':
+        applyPhoneSettings(e['settings'] as Map<String, dynamic>? ?? const {});
+        return;
       case 'typing':
         final t = e['typing'] as Map<String, dynamic>;
         final id = t['conversationId'] as String;

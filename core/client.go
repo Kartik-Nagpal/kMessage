@@ -59,6 +59,31 @@ type SIM struct {
 
 type Settings struct {
 	SIMs []SIM `json:"sims,omitempty"`
+	// The phone's RCS chat settings (Google Messages → RCS chats). They can
+	// be read but not changed from here. HasRCS is false if the phone sent none.
+	HasRCS               bool `json:"hasRcs"`
+	RCSEnabled           bool `json:"rcsEnabled"`
+	SendReadReceipts     bool `json:"sendReadReceipts"`
+	ShowTypingIndicators bool `json:"showTypingIndicators"`
+}
+
+func convertSettings(evt *gmproto.Settings) *Settings {
+	s := &Settings{}
+	for _, sc := range evt.GetSIMCards() {
+		s.SIMs = append(s.SIMs, SIM{
+			Number:    sc.GetSIMParticipant().GetID(),
+			Carrier:   sc.GetSIMData().GetCarrierName(),
+			SIMNumber: sc.GetSIMData().GetSIMPayload().GetSIMNumber(),
+			ColorHex:  sc.GetSIMData().GetColorHex(),
+		})
+	}
+	if rcs := evt.GetRCSSettings(); rcs != nil {
+		s.HasRCS = true
+		s.RCSEnabled = rcs.GetIsEnabled()
+		s.SendReadReceipts = rcs.GetSendReadReceipts()
+		s.ShowTypingIndicators = rcs.GetShowTypingIndicators()
+	}
+	return s
 }
 
 // Event is everything the core pushes up to the UI.
@@ -430,16 +455,7 @@ func (c *Core) handleEvent(raw any) {
 			Typing:         evt.GetType() == gmproto.TypingTypes_STARTED_TYPING,
 		}})
 	case *gmproto.Settings:
-		s := &Settings{}
-		for _, sc := range evt.GetSIMCards() {
-			s.SIMs = append(s.SIMs, SIM{
-				Number:    sc.GetSIMParticipant().GetID(),
-				Carrier:   sc.GetSIMData().GetCarrierName(),
-				SIMNumber: sc.GetSIMData().GetSIMPayload().GetSIMNumber(),
-				ColorHex:  sc.GetSIMData().GetColorHex(),
-			})
-		}
-		c.emit(Event{Kind: EvSettings, Settings: s})
+		c.emit(Event{Kind: EvSettings, Settings: convertSettings(evt)})
 	case *events.AccountChange:
 		c.Log.Info().Any("evt", evt).Msg("Account change")
 	default:

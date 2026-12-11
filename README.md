@@ -134,6 +134,12 @@ Swipe actions are configurable in **Settings** (gear icon): Read/Unread, Pin, Hi
 Delete, or None. Settings also has theme (system/light/dark), font, text size, notifications,
 Enter-to-send, capitalization, and typing-indicator options.
 
+**RCS chats** (Settings): shows the phone's own "Send read receipts" and "Show typing indicators"
+settings. They belong to Google Messages (Settings → RCS chats) and the protocol can only read
+them, so kMessage shows them and goes along with them: with typing indicators off on the phone,
+kMessage sends none either and its own switch is greyed out. Read receipts are sent by the phone
+when a chat is read, here or there, according to its setting.
+
 **Search** (Phase 3): Google Messages has no server-side search, so kMessage downloads your
 history from the phone in the background and indexes it locally (SQLite FTS5, prefix and
 accent-insensitive). The search box matches chat names/participants and message text, newest

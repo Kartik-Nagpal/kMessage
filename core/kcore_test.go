@@ -218,3 +218,16 @@ func TestMediaMIME(t *testing.T) {
 		}
 	}
 }
+
+func TestConvertSettings(t *testing.T) {
+	s := convertSettings(&gmproto.Settings{RCSSettings: &gmproto.RCSSettings{
+		IsEnabled: true, SendReadReceipts: true, ShowTypingIndicators: false,
+	}})
+	if !s.HasRCS || !s.RCSEnabled || !s.SendReadReceipts || s.ShowTypingIndicators {
+		t.Fatalf("rcs settings: %+v", s)
+	}
+	// A settings message without the RCS part says nothing about them.
+	if s := convertSettings(&gmproto.Settings{}); s.HasRCS {
+		t.Fatalf("no RCS part: %+v", s)
+	}
+}
