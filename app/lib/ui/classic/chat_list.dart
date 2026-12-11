@@ -316,7 +316,7 @@ class SearchResultsSlivers {
               conv: c,
               title: c?.name ?? 'Unknown chat',
               trailing: shortTime(h.message.at),
-              subtitle: _Snippet(h.snippet, fromMe: h.message.fromMe),
+              subtitle: SnippetText(h.snippet, fromMe: h.message.fromMe),
               selectable: false,
               onTap: () => s.openMessage(h.message.convId, h.message.id),
             );
@@ -405,8 +405,9 @@ class _ResultRow extends StatelessWidget {
 }
 
 /// Renders an FTS snippet, bolding the \u0001…\u0002 marked matches.
-class _Snippet extends StatelessWidget {
-  const _Snippet(this.snippet, {required this.fromMe});
+/// A search hit's text with the matched words in bold.
+class SnippetText extends StatelessWidget {
+  const SnippetText(this.snippet, {super.key, required this.fromMe});
   final String snippet;
   final bool fromMe;
 

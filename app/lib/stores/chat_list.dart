@@ -69,15 +69,21 @@ class ChatListStore extends ChangeNotifier {
       ? [for (final c in folderConversationsOf(f)) c.id]
       : [for (final c in pinnedConversations) c.id, for (final c in conversations) c.id];
 
-  Timer? _soon;
+  var _scheduled = false;
 
-  /// Reads the lists again, once, however many changes arrive in a burst.
-  void changed() => _soon ??= Timer(Duration.zero, refresh);
+  /// Reads the lists again, once for everything that changed in this turn
+  /// (the engine already merges what changes while the app is busy).
+  void changed() {
+    if (_scheduled) return;
+    _scheduled = true;
+    scheduleMicrotask(() {
+      if (_scheduled) refresh();
+    });
+  }
 
   /// Reads the lists now.
   void refresh() {
-    _soon?.cancel();
-    _soon = null;
+    _scheduled = false;
     try {
       _byId.clear();
       for (final f in [Folder.inbox, ..._open]) {
@@ -135,7 +141,7 @@ class ChatListStore extends ChangeNotifier {
 
   @override
   void dispose() {
-    _soon?.cancel();
+    _scheduled = false;
     super.dispose();
   }
 }

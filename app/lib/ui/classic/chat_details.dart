@@ -6,7 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'scope.dart';
-import 'chat_list.dart' show confirmBlock, confirmDelete, promptRename;
+import 'chat_list.dart' show SnippetText, confirmBlock, confirmDelete, promptRename;
 import 'context_menu.dart';
 import 'conversation_view.dart' show openImageViewer;
 import 'pane_stack.dart';
@@ -50,6 +50,12 @@ class _ChatDetailsState extends State<ChatDetails> {
   List<_Item> _media = const [], _files = const [];
   List<_Link> _links = const [];
   bool _complete = false;
+  final _searchCtrl = TextEditingController();
+  late final SearchStore _search;
+
+  void _onSearch() {
+    if (mounted) setState(() {});
+  }
   StreamSubscription<Dirty>? _changes;
   int _generation = 0;
 
@@ -128,6 +134,7 @@ class _ChatDetailsState extends State<ChatDetails> {
     // Taking the focus from the message box also puts the keyboard away.
     _focus.requestFocus();
     final engine = Scope.read(context).engine;
+    _search = SearchStore(engine, convId: widget.convId)..addListener(_onSearch);
     _changes = engine.dirty.listen((d) {
       if (d.scopes.contains('thread:${widget.convId}')) _load();
     });
@@ -137,6 +144,10 @@ class _ChatDetailsState extends State<ChatDetails> {
   @override
   void dispose() {
     _changes?.cancel();
+    _search
+      ..removeListener(_onSearch)
+      ..dispose();
+    _searchCtrl.dispose();
     _focus.dispose();
     super.dispose();
   }
@@ -151,6 +162,23 @@ class _ChatDetailsState extends State<ChatDetails> {
             key: const ValueKey('details-scroll'),
             slivers: [
               SliverToBoxAdapter(child: _summary(context, c, others)),
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+                  child: CupertinoSearchTextField(
+                    key: const ValueKey('details-search'),
+                    controller: _searchCtrl,
+                    placeholder: 'Search this conversation',
+                    onChanged: _search.setQuery,
+                    onSuffixTap: () {
+                      _searchCtrl.clear();
+                      _search.clear();
+                    },
+                  ),
+                ),
+              ),
+              // While searching, the hits take the place of the rest.
+              if (_search.active) ..._searchResults(context, s, c) else ...[
               SliverToBoxAdapter(child: _settings(context, s, c)),
               if (c.isGroup) SliverToBoxAdapter(child: _people(context, s, others)),
               SliverToBoxAdapter(
@@ -185,12 +213,55 @@ class _ChatDetailsState extends State<ChatDetails> {
                 _Tab.files => [_fileList(context, s, accent)],
                 _Tab.links => [_linkList(context, s, c, accent)],
               },
+              ],
               const SliverToBoxAdapter(child: SizedBox(height: 24)),
             ],
           ),
         ),
       ],
     );
+  }
+
+  /// Messages of this chat that match what was typed, newest first. A tap
+  /// opens the chat at that message.
+  List<Widget> _searchResults(BuildContext context, Scope s, Chat c) {
+    final hits = _search.results.messages;
+    final secondary = KText.secondary(context);
+    if (hits.isEmpty) {
+      return [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Text(_search.searching ? 'Searching…' : 'No messages found',
+                key: const ValueKey('details-search-empty'), textAlign: TextAlign.center, style: secondary),
+          ),
+        ),
+      ];
+    }
+    return [
+      SliverList.builder(
+        itemCount: hits.length,
+        itemBuilder: (context, i) {
+          final h = hits[i];
+          final who = h.message.fromMe
+              ? 'You'
+              : (h.message.senderName.isNotEmpty ? h.message.senderName : c.participantName(h.message.senderId));
+          return GestureDetector(
+            key: ValueKey('details-hit-${h.message.id}'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () => s.openMessage(c.id, h.message.id),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                SnippetText(h.snippet, fromMe: false),
+                const SizedBox(height: 2),
+                Text([if (who.isNotEmpty) who, _date(h.message.at)].join(' · '), style: KText.secondary(context, size: 12)),
+              ]),
+            ),
+          );
+        },
+      ),
+    ];
   }
 
   Widget _tabLabel(String label, int n) => Padding(
