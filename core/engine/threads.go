@@ -106,7 +106,7 @@ func (e *Engine) shown(convID string) bool {
 
 // onMessage handles a pushed message: new, or a change to one (status,
 // reaction, the full picture arriving).
-func (e *Engine) onMessage(m *gm.Message) {
+func (e *Engine) onMessage(m *gm.Message, live bool) {
 	d, err := e.opened()
 	if err != nil || m == nil || m.ID == "" {
 		return
@@ -115,6 +115,7 @@ func (e *Engine) onMessage(m *gm.Message) {
 		e.log.Warn().Err(err).Msg("storing a pushed message failed")
 		return
 	}
+	defer e.maybeNotify(d, m, live)
 	if !m.FromMe {
 		e.mu.Lock()
 		_, wasTyping := e.typing[m.ConversationID]
@@ -214,6 +215,10 @@ func (e *Engine) fetchLatest(convID string, count int, closeGap bool) error {
 			if err := e.storeMessages(d, page.Messages...); err != nil {
 				return err
 			}
+			// A message found by asking is as new as one that was pushed.
+			for _, m := range page.Messages {
+				e.maybeNotify(d, m, false)
+			}
 			if page.Next == nil {
 				// The page ends at the chat's first message. (An empty answer
 				// proves nothing: the phone sometimes sends one by mistake.)
@@ -236,6 +241,7 @@ func (e *Engine) fetchLatest(convID string, count int, closeGap bool) error {
 // chatShown runs when a chat comes on screen: bring it up to date, then
 // mark it read.
 func (e *Engine) chatShown(convID string) {
+	e.dismiss(convID) // it is being looked at
 	if !e.phone.HasSession() {
 		return
 	}

@@ -94,7 +94,7 @@ func (e *Engine) handle(ev gm.Event) {
 	case gm.EvConversation:
 		e.onConversation(ev.Conversation)
 	case gm.EvMessage:
-		e.onMessage(ev.Message)
+		e.onMessage(ev.Message, !ev.IsOld)
 	case gm.EvTyping:
 		e.onTyping(ev.Typing)
 	case gm.EvSettings:
@@ -138,6 +138,12 @@ func (e *Engine) onConnected(was api.ConnState) {
 	e.goSafely(func() {
 		if err := e.catchUp(e.ctx); err != nil {
 			e.log.Warn().Err(err).Msg("catching up after connecting failed")
+			return
+		}
+		// Mark as Read taps that waited for the connection: now that the
+		// phone has said what each chat's newest message is.
+		if d, err := e.opened(); err == nil {
+			e.runPendingReads(d)
 		}
 	})
 }
@@ -290,36 +296,29 @@ func (e *Engine) wake(ctx context.Context, p api.WakeParams) (api.WakeResult, er
 	if _, err := e.opened(); err != nil {
 		return fail, err
 	}
-	if !e.phone.HasSession() {
-		return fail, nil
-	}
 	e.mu.Lock()
-	conn, signedOut := e.conn, e.signedOut
-	alive := conn == api.ConnConnected && time.Since(e.lastEvent) < aliveWindow
-	canReconnect := time.Since(e.lastReconn) > reconnectPause
-	if !p.Fresh && !alive && conn != api.ConnInactive && canReconnect {
-		e.lastReconn = time.Now()
-	}
+	signedOut := e.signedOut
 	e.mu.Unlock()
-	switch {
-	case signedOut:
-		return fail, nil
-	case conn == api.ConnInactive:
-		if err := e.reclaim(ctx); err != nil {
-			return fail, nil
-		}
-	case !p.Fresh && !alive && canReconnect:
-		if err := e.phone.Reconnect(e.ctx); err != nil {
-			// Not caught up: the system's own notification must stay.
-			e.log.Warn().Err(err).Msg("wake: reconnect failed")
-			return fail, nil
-		}
-	}
-	if !e.waitFor(ctx, wakeConnectMax, func(c api.ConnState) bool { return c == api.ConnConnected }) {
+	if !e.phone.HasSession() || signedOut {
 		return fail, nil
 	}
-	if err := e.catchUp(ctx); err != nil {
+	if !e.freshen(ctx, p.Fresh) {
+		// Not caught up: the system's own notification must stay.
 		return fail, nil
 	}
+	// A wake-up that arrives during a catch-up may be for a message that
+	// catch-up was too early to see: it gets one more.
+	joined := e.inFlight("catchup")
+	err := e.catchUp(ctx)
+	if err == nil && joined {
+		err = e.catchUp(ctx)
+	}
+	if err != nil {
+		return fail, nil
+	}
+	// Everything this wake-up found has been announced once the gathered
+	// messages are out: the app shows effects up to EffectSeq, and only
+	// then lets the system's notification go.
+	e.settleNotifications(ctx)
 	return api.WakeResult{CaughtUp: true, EffectSeq: e.q.LastEffect()}, nil
 }

@@ -54,8 +54,15 @@ func (e *Engine) storeChats(d *db.DB, asOf int64, convs []*gm.Conversation) erro
 	if len(convs) == 0 {
 		return nil
 	}
+	wasUnread, err := d.UnreadIDs(e.ctx)
+	if err != nil {
+		return err
+	}
 	if err := d.UpsertConversations(e.ctx, asOf, convs...); err != nil {
 		return err
+	}
+	for _, c := range convs {
+		e.dismissIfRead(c, wasUnread[c.ID])
 	}
 	if _, err := d.UpdatePins(e.ctx, func(p *db.Pins) (bool, error) { return p.Merge(convs), nil }); err != nil {
 		return err

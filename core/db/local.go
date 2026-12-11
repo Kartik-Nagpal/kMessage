@@ -493,3 +493,32 @@ func (d *DB) HistoryDone(ctx context.Context, convID string) (done bool, err err
 	}
 	return
 }
+
+// ---- Mark as Read taps waiting for the connection ----
+
+// AddPendingRead records that a chat should be marked read.
+func (d *DB) AddPendingRead(ctx context.Context, convID string, at time.Time) error {
+	_, err := d.w.ExecContext(ctx, `INSERT OR IGNORE INTO pending_reads (conv_id, created_at) VALUES (?, ?)`, convID, micros(at))
+	return err
+}
+
+// PendingReads returns the chats waiting to be marked read, oldest first.
+func (d *DB) PendingReads(ctx context.Context) ([]string, error) {
+	return d.ids(ctx, `SELECT conv_id FROM pending_reads ORDER BY created_at, conv_id`)
+}
+
+// DonePendingRead forgets a chat's waiting Mark as Read.
+func (d *DB) DonePendingRead(ctx context.Context, convID string) error {
+	_, err := d.w.ExecContext(ctx, `DELETE FROM pending_reads WHERE conv_id = ?`, convID)
+	return err
+}
+
+// UnreadIDs returns the chats the phone last reported as unread.
+func (d *DB) UnreadIDs(ctx context.Context) (map[string]bool, error) {
+	ids, err := d.ids(ctx, `SELECT id FROM conversations WHERE unread = 1`)
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, err
+}

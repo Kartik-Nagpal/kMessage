@@ -92,10 +92,15 @@ type Engine struct {
 	throttled    bool
 	mark         time.Time // the notification mark (see notifyMark)
 
-	started     time.Time           // when this run began: scheduled messages due before it are held
-	senders     map[string]int      // chats whose outgoing messages are being sent
-	watching    map[string]*watched // sends the phone accepted and hasn't confirmed, by tmp id
-	leftSending map[int64]bool      // outbox rows found "sending" at startup
+	settings    api.EngineSettings
+	notified    map[string]bool      // messages announced this run
+	notifiedAt  map[string]time.Time // chat -> newest message announced this run
+	replayed    []*gm.Message        // messages gathered for one announcement (see notify.go)
+	replayFlush chan struct{}        // closed when the gathered messages have been announced
+	started     time.Time            // when this run began: scheduled messages due before it are held
+	senders     map[string]int       // chats whose outgoing messages are being sent
+	watching    map[string]*watched  // sends the phone accepted and hasn't confirmed, by tmp id
+	leftSending map[int64]bool       // outbox rows found "sending" at startup
 	outSignal   chan struct{}
 
 	// writeMu makes "take the next revision, write the rows" one step, so a
@@ -114,6 +119,7 @@ func New(o Options) *Engine {
 		loadingOlder: map[string]bool{}, startReached: map[string]bool{}, report: map[string]bool{},
 		wantSignal: make(chan struct{}, 1), outSignal: make(chan struct{}, 1),
 		senders: map[string]int{}, watching: map[string]*watched{}, leftSending: map[int64]bool{},
+		notified: map[string]bool{}, notifiedAt: map[string]time.Time{}, settings: defaultSettings(),
 	}
 	e.policy = newSlotPolicy(o.Desktop, func() {
 		if !e.guest {
@@ -219,6 +225,7 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 		}
 	}
 	e.phoneRCS = loadPhoneRCS(ctx, d)
+	e.settings = loadSettings(ctx, d)
 	_, err = os.Stat(e.signedOutMarker())
 	e.signedOut = err == nil
 	e.mu.Unlock()
@@ -329,6 +336,14 @@ func (e *Engine) Register(s *api.Server) {
 	api.Handle(s, "discardSend", e.discardSend)
 	api.Handle(s, "sendNow", e.sendNow)
 	api.Handle(s, "editScheduled", e.editScheduled)
+	api.Handle(s, "notificationReply", e.notificationReply)
+	api.Handle(s, "notificationMarkRead", e.notificationMarkRead)
+	api.Handle(s, "effectsHandled", func(context.Context, api.AckParams) (api.None, error) { return api.None{}, nil })
+	api.Handle(s, "settings", e.getSettings)
+	api.Handle(s, "setSettings", e.setSettings)
+	api.Handle(s, "uiPrefs", e.uiPrefs)
+	api.Handle(s, "setUIPrefs", e.setUIPrefs)
+	api.Handle(s, "setTyping", e.setTyping)
 	api.Handle(s, "react", e.react)
 	api.Handle(s, "deleteMessage", e.deleteMessage)
 }

@@ -162,6 +162,9 @@ func (e *Engine) setArchived(ctx context.Context, p api.FlagParams) (api.None, e
 // setRead: On means read.
 func (e *Engine) setRead(ctx context.Context, p api.FlagParams) (api.None, error) {
 	_, c, err := e.known(ctx, p.ConvID)
+	if err == nil && p.On {
+		e.dismiss(p.ConvID)
+	}
 	if err != nil || c.Unread != p.On {
 		return api.None{}, err // already so
 	}
