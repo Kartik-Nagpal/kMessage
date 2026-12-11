@@ -241,6 +241,35 @@ class ScheduledMessage {
 
 /// A MIME type from a file name's extension (what the attachment tray and a
 /// sending bubble need; the core works out the real one when it uploads).
+/// A file extension for content that came without a name (pasted, dropped
+/// from a browser, inserted by the keyboard).
+String extensionForMime(String mime) => switch (mime.split(';').first.trim().toLowerCase()) {
+      'image/jpeg' || 'image/jpg' => 'jpg',
+      'image/png' => 'png',
+      'image/gif' => 'gif',
+      'image/webp' => 'webp',
+      'image/heic' => 'heic',
+      'image/bmp' => 'bmp',
+      'video/mp4' => 'mp4',
+      'video/quicktime' => 'mov',
+      'video/webm' => 'webm',
+      'video/3gpp' => '3gp',
+      'application/pdf' => 'pdf',
+      'audio/mpeg' => 'mp3',
+      _ => 'bin',
+    };
+
+/// PNG, JPEG, GIF, WebP or BMP, from the first bytes ('' if none of them).
+String sniffImageMime(List<int> b) {
+  bool at(int i, List<int> sig) => b.length >= i + sig.length && [for (var k = 0; k < sig.length; k++) b[i + k]].join(',') == sig.join(',');
+  if (at(0, [0x89, 0x50, 0x4E, 0x47])) return 'image/png';
+  if (at(0, [0xFF, 0xD8, 0xFF])) return 'image/jpeg';
+  if (at(0, [0x47, 0x49, 0x46, 0x38])) return 'image/gif';
+  if (at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) return 'image/webp';
+  if (at(0, [0x42, 0x4D])) return 'image/bmp';
+  return '';
+}
+
 String mimeForName(String name) {
   final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
   return switch (ext) {

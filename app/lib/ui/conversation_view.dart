@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 
 import '../data/models.dart';
+import '../services/clipboard_content.dart';
 import '../state/app_state.dart';
 import 'app_scope.dart';
 import 'chat_list.dart' show conversationMenu;
@@ -134,6 +136,50 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
     final byId = {for (final m in msgs) m.id: m};
     _maybeJump(s, msgs, typing);
 
+    final body = _thread(context, s, conv, msgs, typing, accent, statusIdx, byId);
+    // Desktop: files, or a picture dragged from a web page, dropped anywhere
+    // on the chat join the attachment tray.
+    if (Platform.isAndroid || conv.readOnly) return body;
+    return DropTarget(
+      onDragEntered: (_) => setState(() => _dropping = true),
+      onDragExited: (_) => setState(() => _dropping = false),
+      onDragDone: (d) {
+        setState(() => _dropping = false);
+        dropAttachments(s, widget.convId, [for (final f in d.files) f.path]);
+      },
+      child: Stack(
+        children: [
+          body,
+          if (_dropping)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Container(
+                  key: const ValueKey('drop-overlay'),
+                  margin: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.12),
+                    border: Border.all(color: accent, width: 2),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  alignment: Alignment.center,
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(CupertinoIcons.paperclip, size: 34, color: accent),
+                    const SizedBox(height: 8),
+                    Text('Drop to attach', style: KText.body(context).copyWith(fontWeight: FontWeight.w600)),
+                  ]),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  bool _dropping = false;
+
+  Widget _thread(BuildContext context, AppState s, Conversation conv, List<Message> msgs, bool typing, Color accent,
+      int statusIdx, Map<String, Message> byId) {
+    final thread = s.thread(widget.convId);
     return Column(
       children: [
         _Header(conv: conv, onBack: widget.onBack),
@@ -945,6 +991,21 @@ class _StatusLabel extends StatelessWidget {
   }
 }
 
+/// Things dropped on a chat: file paths, or the URL of a picture dragged
+/// out of a web page (fetched, then attached).
+void dropAttachments(AppState s, String convId, List<String> dropped) {
+  final files = <String>[];
+  for (final d in dropped) {
+    final uri = Uri.tryParse(d);
+    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+      s.addAttachmentUrl(convId, uri);
+    } else if (d.isNotEmpty) {
+      files.add(d);
+    }
+  }
+  if (files.isNotEmpty) s.addAttachmentFiles(convId, files);
+}
+
 /// Try Again / Copy / Delete for a message that wasn't delivered.
 void showFailedMenu(BuildContext context, Message m, Offset pos) {
   final s = AppScope.read(context);
@@ -1081,6 +1142,34 @@ class _ComposerState extends State<_Composer> {
     _stopTyping();
   }
 
+  /// Paste: copied files or a copied picture join the attachment tray;
+  /// anything else pastes as text. Files come first (a file manager also
+  /// puts their paths on the clipboard as text), then text (apps that copy
+  /// text often add a picture of it), then a picture.
+  Future<void> _paste() async {
+    final s = AppScope.read(context);
+    final files = [
+      for (final f in await ClipboardContent.files())
+        if (File(f).existsSync()) f
+    ];
+    if (files.isNotEmpty) {
+      s.addAttachmentFiles(widget.convId, files);
+      return;
+    }
+    final text = await ClipboardContent.text();
+    if (text.isNotEmpty) {
+      final v = _ctrl.value;
+      final sel = v.selection.isValid ? v.selection : TextSelection.collapsed(offset: v.text.length);
+      _ctrl.value = TextEditingValue(
+        text: sel.textBefore(v.text) + text + sel.textAfter(v.text),
+        selection: TextSelection.collapsed(offset: sel.start + text.length),
+      );
+      return;
+    }
+    final image = await ClipboardContent.image();
+    if (image != null && image.isNotEmpty) await s.addAttachmentBytes(widget.convId, image);
+  }
+
   Future<void> _attach() async {
     final s = AppScope.read(context);
     // Picked files wait in the tray above the text box until Send.
@@ -1091,7 +1180,7 @@ class _ComposerState extends State<_Composer> {
       ],
     );
     if (files.isEmpty) return;
-    s.addAttachments(widget.convId, files.map((f) => f.path));
+    s.addAttachmentFiles(widget.convId, files.map((f) => f.path));
     _focus.requestFocus();
   }
 
@@ -1176,6 +1265,13 @@ class _ComposerState extends State<_Composer> {
                       _send();
                       return KeyEventResult.handled;
                     }
+                    if (event.logicalKey == LogicalKeyboardKey.keyV &&
+                        (kb.isControlPressed || kb.isMetaPressed) &&
+                        !kb.isAltPressed &&
+                        !widget.readOnly) {
+                      _paste();
+                      return KeyEventResult.handled;
+                    }
                     if (event.logicalKey == LogicalKeyboardKey.escape && reply != null) {
                       s.setReplyTo(widget.convId, null);
                       return KeyEventResult.handled;
@@ -1188,6 +1284,35 @@ class _ComposerState extends State<_Composer> {
                     textCapitalization: composerCapitalization(s.settings.autoCapitalize),
                     inputFormatters: composerFormatters(s.settings.autoCapitalize, _capitalizer),
                     enabled: !widget.readOnly,
+                    // Pictures, GIFs and stickers from the Android keyboard.
+                    contentInsertionConfiguration: ContentInsertionConfiguration(
+                      allowedMimeTypes: const ['image/png', 'image/gif', 'image/jpeg', 'image/webp'],
+                      onContentInserted: (c) {
+                        final data = c.data;
+                        if (data == null || data.isEmpty) return;
+                        final last = Uri.tryParse(c.uri)?.pathSegments.lastOrNull ?? '';
+                        s.addAttachmentBytes(widget.convId, data,
+                            mime: c.mimeType, name: last.contains('.') ? last : '');
+                      },
+                    ),
+                    // The toolbar's Paste also takes pictures. Android only
+                    // offers Paste when the clipboard has text, so add it.
+                    contextMenuBuilder: (context, editable) {
+                      final items = editable.contextMenuButtonItems.toList();
+                      void paste() {
+                        editable.hideToolbar();
+                        _paste();
+                      }
+
+                      final i = items.indexWhere((b) => b.type == ContextMenuButtonType.paste);
+                      if (i >= 0) {
+                        items[i] = items[i].copyWith(onPressed: paste);
+                      } else if (Platform.isAndroid && !widget.readOnly) {
+                        items.insert(0, ContextMenuButtonItem(type: ContextMenuButtonType.paste, onPressed: paste));
+                      }
+                      return CupertinoAdaptiveTextSelectionToolbar.buttonItems(
+                          anchors: editable.contextMenuAnchors, buttonItems: items);
+                    },
                     minLines: 1,
                     maxLines: 6,
                     placeholder: widget.readOnly

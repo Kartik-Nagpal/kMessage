@@ -92,6 +92,7 @@ class AppState extends ChangeNotifier {
     _localUnread.addAll(_loadList('local_unread'));
     _muted.addAll(_loadList('muted'));
     settings = Settings.fromJson(db.getKv('settings'));
+    _cleanDrafts();
     avatars = AvatarCache(
       core: core,
       db: db,
@@ -534,7 +535,138 @@ class AppState extends ChangeNotifier {
 
   void removeAttachment(String convId, String path) {
     _attachments[convId]?.remove(path);
+    _deleteDraftFile(path);
     notifyListeners();
+  }
+
+  /// Where content that isn't a file yet (pasted, dropped from a browser,
+  /// inserted by the keyboard, shared from another app) waits to be sent.
+  String get draftsDir => p.join(dataDir, 'drafts');
+
+  /// Largest attachment accepted (Google Messages rejects larger uploads).
+  static const maxAttachmentBytes = 100 * 1024 * 1024;
+  var _draftSeq = 0;
+
+  /// Attaches content given as bytes: saved under [draftsDir] (each in its
+  /// own folder, so the name is kept and two "image.png" don't collide),
+  /// then added like a picked file. Returns the path, or null if refused.
+  Future<String?> addAttachmentBytes(String convId, List<int> bytes, {String name = '', String mime = ''}) async {
+    if (bytes.isEmpty) {
+      _error('That item is empty, so there is nothing to attach.');
+      return null;
+    }
+    if (bytes.length > maxAttachmentBytes) {
+      _error('That file is too large to send (over 100 MB).');
+      return null;
+    }
+    if (mime.isEmpty) mime = sniffImageMime(bytes);
+    name = name.split(RegExp(r'[/\\]')).last.trim();
+    if (name.isEmpty) name = mime.startsWith('image/') ? 'Pasted image' : 'Attachment';
+    if (!name.contains('.') && mime.isNotEmpty) name = '$name.${extensionForMime(mime)}';
+    try {
+      final dir = Directory(p.join(draftsDir, '${DateTime.now().microsecondsSinceEpoch}-${_draftSeq++}'));
+      // Synchronous on purpose: these are pictures of a few MB, and the
+      // tray should show the item in the same frame as the paste.
+      dir.createSync(recursive: true);
+      final f = File(p.join(dir.path, name))..writeAsBytesSync(bytes, flush: true);
+      addAttachments(convId, [f.path]);
+      return f.path;
+    } on FileSystemException catch (e) {
+      _error('Couldn’t save the attachment: ${e.message}');
+      return null;
+    }
+  }
+
+  /// Attaches files by path, skipping (with a message) what can't be sent.
+  void addAttachmentFiles(String convId, Iterable<String> paths) {
+    final ok = <String>[];
+    for (final path in paths) {
+      final f = File(path);
+      if (FileSystemEntity.isDirectorySync(path)) {
+        _error('Folders can’t be attached.');
+      } else if (!f.existsSync()) {
+        _error('Couldn’t read ${p.basename(path)}.');
+      } else if (f.lengthSync() == 0) {
+        _error('${p.basename(path)} is empty.');
+      } else if (f.lengthSync() > maxAttachmentBytes) {
+        _error('${p.basename(path)} is too large to send (over 100 MB).');
+      } else {
+        ok.add(path);
+      }
+    }
+    if (ok.isNotEmpty) addAttachments(convId, ok);
+  }
+
+  /// Attaches an image dragged from a web page (the drop carries its URL).
+  Future<void> addAttachmentUrl(String convId, Uri url, {HttpClient? client}) async {
+    final http = client ?? HttpClient();
+    try {
+      final res = await (await http.getUrl(url)).close().timeout(const Duration(seconds: 20));
+      final type = res.headers.contentType?.mimeType ?? '';
+      if (res.statusCode != 200 || !(type.startsWith('image/') || type.startsWith('video/'))) {
+        await res.drain<void>();
+        _error('That link isn’t a picture or video, so it wasn’t attached.');
+        return;
+      }
+      final bytes = <int>[];
+      await for (final chunk in res.timeout(const Duration(seconds: 30))) {
+        bytes.addAll(chunk);
+        if (bytes.length > maxAttachmentBytes) break;
+      }
+      final last = url.pathSegments.isEmpty ? '' : url.pathSegments.last;
+      await addAttachmentBytes(convId, bytes, name: last.contains('.') ? last : '', mime: type);
+    } on Exception catch (e) {
+      _error('Couldn’t fetch the dropped picture ($e).');
+    } finally {
+      if (client == null) http.close();
+    }
+  }
+
+  void _deleteDraftFile(String path) {
+    if (!p.isWithin(draftsDir, path)) return;
+    // Still needed by a bubble that is sending or awaiting Try Again.
+    final inUse = _threads.values.any((t) => t.messages.any((m) => m.isLocal && m.media.any((x) => x.localPath == path)));
+    if (inUse) return;
+    try {
+      File(path).parent.deleteSync(recursive: true);
+    } on FileSystemException catch (_) {}
+  }
+
+  /// Startup: drafts left by earlier runs go, except files a failed send
+  /// still needs for Try Again.
+  void _cleanDrafts() {
+    final keep = {
+      for (final m in db.outbox())
+        for (final x in m.media) x.localPath
+    };
+    final dir = Directory(draftsDir);
+    if (!dir.existsSync()) return;
+    for (final d in dir.listSync()) {
+      if (keep.any((k) => p.isWithin(d.path, k))) continue;
+      try {
+        d.deleteSync(recursive: true);
+      } on FileSystemException catch (_) {}
+    }
+  }
+
+  /// Text and files handed over by another app (Android's share sheet),
+  /// waiting for the user to pick a chat.
+  ShareDraft? pendingShare;
+
+  void setPendingShare(ShareDraft? share) {
+    pendingShare = (share == null || share.isEmpty) ? null : share;
+    notifyListeners();
+  }
+
+  /// Puts the shared content into [convId]'s composer and opens the chat.
+  Future<void> shareTo(String convId) async {
+    final share = pendingShare;
+    pendingShare = null;
+    if (share != null) {
+      addAttachmentFiles(convId, share.paths);
+      if (share.text.isNotEmpty) _composerPrefill[convId] = share.text;
+    }
+    await select(convId);
   }
 
   /// The composer's Send: the attachments (in order), then the text. Every
@@ -1555,6 +1687,14 @@ class AppState extends ChangeNotifier {
     session.dispose();
     super.dispose();
   }
+}
+
+/// Content shared into kMessage from another app.
+class ShareDraft {
+  const ShareDraft({this.paths = const [], this.text = ''});
+  final List<String> paths;
+  final String text;
+  bool get isEmpty => paths.isEmpty && text.trim().isEmpty;
 }
 
 class SearchResults {

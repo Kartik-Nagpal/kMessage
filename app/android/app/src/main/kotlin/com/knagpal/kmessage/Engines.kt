@@ -29,6 +29,9 @@ object Engines {
     /** A notification's chat, tapped while no activity was alive (see MainActivity). */
     @Volatile var tappedChat: String? = null
 
+    /** Shared into kMessage from another app: {"paths": [...], "text": "..."} (see ShareActivity). */
+    @Volatile var shared: Map<String, Any>? = null
+
     fun get(context: Context): FlutterEngine {
         FlutterEngineCache.getInstance().get(ID)?.let { return it }
         val app = context.applicationContext
@@ -77,6 +80,9 @@ object Engines {
                 // A notification action (Reply / Mark as Read): stay online while it runs.
                 "takeTappedChat" -> {
                     result.success(tappedChat); tappedChat = null
+                }
+                "takeShared" -> {
+                    result.success(shared); shared = null
                 }
                 "startSync" -> {
                     SyncService.start(app); result.success(null)

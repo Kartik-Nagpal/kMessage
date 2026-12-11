@@ -22,6 +22,7 @@ import 'ui/conn_banner.dart';
 import 'ui/conversation_view.dart';
 import 'ui/pane_stack.dart';
 import 'ui/pairing_screen.dart';
+import 'ui/share_picker.dart';
 import 'ui/theme.dart';
 
 Future<void> main(List<String> args) async {
@@ -144,6 +145,14 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
   Future<void> _openTappedChat() async {
     final convId = await AndroidBridge.instance?.takeTappedChat();
     if (convId != null && mounted) _openChat(AppScope.read(context), convId);
+    // Shared from another app: ask which chat it goes to.
+    final share = await AndroidBridge.instance?.takeShared();
+    if (share != null && mounted) {
+      final s = AppScope.read(context);
+      s.setPendingShare(share);
+      _navigator.currentState?.popUntil((r) => r.isFirst);
+      unawaited(_navigator.currentState?.push(CupertinoPageRoute<void>(builder: (_) => const SharePicker())));
+    }
   }
 
   static bool _askedPermission = false;

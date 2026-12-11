@@ -131,6 +131,21 @@ class AndroidBridge {
     }
   }
 
+  /// What another app shared into kMessage (Android's share sheet), once.
+  Future<ShareDraft?> takeShared() async {
+    try {
+      final m = await _android.invokeMapMethod<String, dynamic>('takeShared');
+      if (m == null) return null;
+      final share = ShareDraft(
+        paths: [for (final p in (m['paths'] as List? ?? const [])) p as String],
+        text: m['text'] as String? ?? '',
+      );
+      return share.isEmpty ? null : share;
+    } catch (e) {
+      return null;
+    }
+  }
+
   // Settings page helpers.
   Future<bool> listenerEnabled() async => await _android.invokeMethod<bool>('listenerEnabled') ?? false;
   Future<void> openListenerSettings() => _android.invokeMethod('openListenerSettings');
