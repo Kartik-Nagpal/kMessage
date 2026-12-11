@@ -260,3 +260,14 @@ func TestIsReauthError(t *testing.T) {
 		}
 	}
 }
+
+func TestArchiveRequest(t *testing.T) {
+	// As messages.google.com sends it: action 4 archives, 3 unarchives, and
+	// there is no conversation data (a status there is ignored by the phone).
+	for archived, action := range map[bool]int32{true: 4, false: 3} {
+		req := archiveRequest("42", archived)
+		if int32(req.GetAction()) != action || req.GetConversationID() != "42" || req.GetData() != nil {
+			t.Errorf("archived=%v: %v", archived, req)
+		}
+	}
+}

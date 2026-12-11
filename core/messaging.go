@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/util"
@@ -331,14 +332,63 @@ func (c *Core) updateConversation(ctx context.Context, convID string, data *gmpr
 	return nil
 }
 
-func (c *Core) SetArchived(ctx context.Context, convID string, archived bool) error {
-	st := gmproto.ConversationStatus_ACTIVE
+// The conversation actions messages.google.com sends for Archive and
+// Unarchive (read from its script, 2026-12; libgm's enum doesn't name them).
+const (
+	actionUnarchive gmproto.ConversationActionStatus = 3
+	actionArchive   gmproto.ConversationActionStatus = 4
+)
+
+// archiveRequest is what the web client sends: the action and the
+// conversation, nothing else. (Setting the conversation's status field
+// instead, as this did before, is answered "success" and changes nothing.)
+func archiveRequest(convID string, archived bool) *gmproto.UpdateConversationRequest {
+	action := actionUnarchive
 	if archived {
-		st = gmproto.ConversationStatus_ARCHIVED
+		action = actionArchive
 	}
-	return c.updateConversation(ctx, convID, &gmproto.UpdateConversationData{
-		Data: &gmproto.UpdateConversationData_Status{Status: st},
-	}, gmproto.ConversationActionStatus_UNKNOWN_ACTION_STATUS)
+	return &gmproto.UpdateConversationRequest{ConversationID: convID, Action: action}
+}
+
+// SetArchived moves a conversation into or out of the archive. The phone
+// answers "success" whether or not it did anything, so the conversation is
+// read back and an error returned if it didn't move.
+func (c *Core) SetArchived(ctx context.Context, convID string, archived bool) error {
+	cli, err := c.client()
+	if err != nil {
+		return err
+	}
+	resp, err := cli.UpdateConversation(ctx, archiveRequest(convID, archived))
+	if err != nil {
+		return err
+	}
+	if !resp.GetSuccess() {
+		return errors.New("update rejected by phone")
+	}
+	// Applied a moment after the answer.
+	for _, wait := range []time.Duration{300 * time.Millisecond, time.Second, 2 * time.Second} {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(wait):
+		}
+		raw, err := cli.GetConversation(ctx, convID)
+		if err != nil {
+			return nil // moved as far as we know; the check itself failed
+		}
+		if isArchived(raw.GetStatus()) == archived {
+			c.cacheConversation(raw)
+			return nil
+		}
+	}
+	if archived {
+		return errors.New("the phone didn't archive the conversation")
+	}
+	return errors.New("the phone didn't unarchive the conversation")
+}
+
+func isArchived(st gmproto.ConversationStatus) bool {
+	return st == gmproto.ConversationStatus_ARCHIVED || st == gmproto.ConversationStatus_KEEP_ARCHIVED
 }
 
 func (c *Core) SetMuted(ctx context.Context, convID string, muted bool) error {

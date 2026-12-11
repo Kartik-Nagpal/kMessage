@@ -104,7 +104,7 @@ func convertConversation(c *gmproto.Conversation) *Conversation {
 		IsRCS:          c.GetType() == gmproto.ConversationType_RCS,
 		Unread:         c.GetUnread(),
 		Pinned:         c.GetPinned(),
-		Archived:       c.GetStatus() == gmproto.ConversationStatus_ARCHIVED || c.GetStatus() == gmproto.ConversationStatus_KEEP_ARCHIVED,
+		Archived:       isArchived(c.GetStatus()),
 		Blocked:        c.GetStatus() == gmproto.ConversationStatus_SPAM_FOLDER || c.GetStatus() == gmproto.ConversationStatus_BLOCKED_FOLDER,
 		Deleted:        c.GetStatus() == gmproto.ConversationStatus_DELETED,
 		ReadOnly:       c.GetReadOnly(),

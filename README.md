@@ -195,6 +195,10 @@ per data folder; launching it again brings back the running window.
 
 **Archived chats**: the archive-box button next to the gear opens the Archived view, which pages
 through the phone's whole archive folder (cached locally, so it opens instantly next time).
+Archiving is checked against the phone, and says so if the phone didn't do it. A chat archived
+somewhere else (Google Messages, another kMessage) whose update was missed leaves the inbox on
+the next refresh: when a chat the cache has in the inbox is missing from the phone's list
+though it is recent enough to be in it, kMessage re-reads the archive.
 Right-click or swipe a chat there to **Unarchive** it; archived rows always offer Unarchive on
 swipe-left, whatever the swipe settings. `‹` returns to Messages.
 
@@ -247,10 +251,13 @@ other every few seconds, each missing updates in between (late notifications, a 
   what it already has.
 - After taking the slot, kMessage reloads the chat list and the open chat and notifies for
   anything that arrived meanwhile. A scheduled message that comes due takes the slot too.
-- Losing the slot isn't always announced (seen on the phone: after a send, no further updates
-  arrived although the connection said it was live). So a chat with a message of yours still on
-  "Sending…" is fetched again every 30 seconds, for up to 10 minutes; a request is answered
-  whoever holds the slot.
+- **"Sending…" doesn't wait for the phone's update.** The phone pushes "sent" and "delivered"
+  as updates, and a push can be late: measured on 2026-12-10, a message was sent and answered
+  within 2 seconds, and its update reached kMessage 2 minutes 44 seconds later, while every
+  request in between was answered at once. (A device that lost the slot gets no updates at
+  all.) So after the phone accepts a send, kMessage asks for the chat's newest messages 2, 5, 10
+  and 20 seconds later while the bubble still says "Sending…", then every 30 seconds for up to
+  10 minutes. Incoming messages still depend on the push.
 - `kcli` still takes the slot back by itself, so running it next to the app makes the two trade it.
 
 ## Windows
@@ -467,10 +474,14 @@ Add `-loglevel debug` before the command to see libgm internals, or `-json` for 
   A lead, not confirmed: in the update request the status field has the same number (12) as in
   the conversation itself, so the request may reuse the conversation's field numbers, which
   would make field 26 the pin flag. A capture would settle it.
-- **Archive from kMessage didn't stick for one chat** (seen 2026-12-10): after a message was
-  sent to an archived chat (which moves it to the inbox), Archive in kMessage was accepted by the
-  phone three times, yet the phone still lists the chat in the inbox. Not investigated yet;
-  archiving it in Google Messages itself works around it.
+- **Hide Alerts may not reach the phone.** Archive and Unarchive used to set the conversation's
+  status field; the phone answered "success" and did nothing (it says "success" to anything).
+  They now send what messages.google.com sends, read from its script: just the conversation and
+  an action number (4 archive, 3 unarchive), and kMessage reads the conversation back to check.
+  Mute (`SetMuted`) still sets a field the same old way and can't be checked, since the phone
+  doesn't report mute state, so it probably has no effect on the phone; kMessage's own Hide
+  Alerts (no notifications here) works regardless. The web client's other action numbers seen:
+  2 unblock, 7 block, 8 block and report, 17 rename group; 9, 11–14, 18, 20 and 21 unidentified.
 - **Desktop app memory is above the 150 MB target**: ~332 MB RSS (~228 MB PSS) for a release
   build with the full 150k-message cache, flat while history downloads. Measured breakdown
   (`/proc/<pid>/smaps`, NVIDIA GPU): ~100 MB NVIDIA driver, ~46 MB Mesa/LLVM, ~13 MB Flutter

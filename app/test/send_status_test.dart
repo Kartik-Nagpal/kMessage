@@ -325,4 +325,60 @@ void main() {
     expect(db.messages('c').single.media.single.localPath, isEmpty);
     s.dispose();
   });
+
+  test('after a send, its status is asked for instead of waiting for a late update', () async {
+    final core = FakeCore();
+    final s = make(core)
+      ..sendFollowUps = const [Duration(milliseconds: 20), Duration(milliseconds: 40), Duration(milliseconds: 60)];
+    await s.connect();
+    core.ctrl.add({'kind': 'state', 'state': 'connected'});
+    await s.select('c');
+    int fetches() => core.calls.where((c) => c.$1 == 'fetchMessages').length;
+
+    final sent = s.sendText('c', 'hi');
+    await tick();
+    final tmpId = core.lastSend()['tmpId'] as String;
+    core.sends.single.complete({'tmpId': tmpId});
+    await sent;
+    final before = fetches();
+    // First ask: the phone still has it as sending.
+    core.fetched = [
+      {
+        'id': 'real', 'tmpId': tmpId, 'conversationId': 'c', 'fromMe': true, 'status': 'sending',
+        'text': 'hi', 'transport': 'rcs', 'timestamp': DateTime.now().toUtc().toIso8601String(),
+      }
+    ];
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(fetches(), before + 1);
+    expect(s.thread('c')!.messages.single.status, 'sending');
+    // Second ask: sent. The pushed update never came.
+    core.fetched = [
+      {...core.fetched.single, 'status': 'sent'}
+    ];
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(fetches(), before + 2);
+    expect(s.thread('c')!.messages.single.status, 'sent');
+    // Confirmed: the third ask doesn't happen.
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(fetches(), before + 2);
+    s.dispose();
+  });
+
+  test('a send confirmed by its update right away is not asked about', () async {
+    final core = FakeCore();
+    final s = make(core)..sendFollowUps = const [Duration(milliseconds: 20)];
+    await s.connect();
+    core.ctrl.add({'kind': 'state', 'state': 'connected'});
+    await s.select('c');
+    final sent = s.sendText('c', 'hi');
+    await tick();
+    final tmpId = core.lastSend()['tmpId'] as String;
+    core.sends.single.complete({'tmpId': tmpId});
+    await sent;
+    core.echo(tmpId, 'sent');
+    final before = core.calls.where((c) => c.$1 == 'fetchMessages').length;
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(core.calls.where((c) => c.$1 == 'fetchMessages').length, before);
+    s.dispose();
+  });
 }

@@ -512,6 +512,7 @@ class AppState extends ChangeNotifier {
         'replyToId': pending.replyToId,
         'tmpId': pending.tmpId,
       });
+      unawaited(_followUpSend(convId, pending.tmpId));
       return true;
     } on KcoreException catch (e) {
       final t = _threadFor(convId);
@@ -1037,8 +1038,8 @@ class AppState extends ChangeNotifier {
       var total = 0;
       do {
         final res = await core.call('listConversationsPage',
-            {'folder': f == SidebarFolder.spam ? 'spam' : 'archive', 'count': pageSize, 'cursor': ?cursor})
-            as Map<String, dynamic>;
+            {'folder': f == SidebarFolder.spam ? 'spam' : 'archive', 'count': pageSize, 'cursor': ?cursor});
+        if (res is! Map<String, dynamic>) break;
         final convs = [
           for (final c in (res['conversations'] as List?) ?? const []) Conversation(c as Map<String, dynamic>)
         ];
@@ -1144,10 +1145,10 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _refreshWhenConnected() async {
-    for (var i = 0; i < 450 && conn != ConnState.connected; i++) {
+    for (var i = 0; i < 450 && conn != ConnState.connected && !_disposed; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
-    if (conn == ConnState.connected) {
+    if (conn == ConnState.connected && !_disposed) {
       // The newest chats too: the phone answers a short list in about a
       // second, the full one in about three. Both are asked for at once.
       final recent = refreshConversations(count: recentChats);
@@ -1177,6 +1178,7 @@ class AppState extends ChangeNotifier {
   Future<void> _refreshConversations(int count) async {
     try {
       final res = await core.call('listConversations', {'count': count}) as List?;
+      if (_disposed) return;
       final convs = [for (final c in res ?? const []) Conversation(c as Map<String, dynamic>)];
       for (final c in convs) {
         _dismissIfRead(c, wasUnread: _convs[c.id]?.unread ?? false);
@@ -1184,10 +1186,31 @@ class AppState extends ChangeNotifier {
       }
       db.upsertConversations(convs);
       mergeGooglePins(convs);
+      _checkLeftInbox(convs);
       notifyListeners();
     } on KcoreException catch (e) {
       _error(e);
     }
+  }
+
+  final Set<String> _leftInboxChecked = {};
+
+  /// A chat the cache has in the inbox, recent enough to be in the list the
+  /// phone just sent, but missing from it: it was archived somewhere else
+  /// (Google Messages, another kMessage) and the update never got here.
+  /// Reading the archive puts it where it belongs.
+  void _checkLeftInbox(List<Conversation> listed) {
+    if (listed.length < 2) return;
+    final ids = {for (final c in listed) c.id};
+    final oldest = listed.map((c) => c.lastMessageAt).reduce((a, b) => a.isBefore(b) ? a : b);
+    final gone = [
+      for (final c in _convs.values)
+        if (!c.archived && !c.blocked && !c.deleted && !ids.contains(c.id) && c.lastMessageAt.isAfter(oldest)) c.id
+    ];
+    // Once per chat and run: one that was deleted on the phone stays missing.
+    if (gone.every(_leftInboxChecked.contains)) return;
+    _leftInboxChecked.addAll(gone);
+    unawaited(refreshArchive());
   }
 
   Future<void> pair(String cookiesJson) => _pair(_decodeJson(cookiesJson));
@@ -1526,11 +1549,52 @@ class AppState extends ChangeNotifier {
     unawaited(runScheduler());
   }
 
-  /// A send's "Sending…" is cleared by the phone's update, and updates only
-  /// reach the device holding Google's active slot; losing the slot isn't
-  /// always announced. A request still gets its answer, though. So a chat
-  /// with a message of ours still unconfirmed after a few seconds is fetched
-  /// again (every 30 s, for up to 10 minutes after the send).
+  // A send's "Sending…" is cleared by the phone's update ("sent",
+  // "delivered"). Those updates are pushed, and the push can be minutes late
+  // (measured: sent and answered within 2 s, update 2 min 44 s later, while
+  // requests in between were answered at once) or not come at all on a
+  // device that lost Google's active slot. A request is always answered. So
+  // kMessage asks: a few times right after a send, then every 30 s.
+
+  /// When to ask after a send the phone has accepted, while its bubble still
+  /// says "Sending…".
+  @visibleForTesting
+  List<Duration> sendFollowUps = const [
+    Duration(seconds: 2),
+    Duration(seconds: 5),
+    Duration(seconds: 10),
+    Duration(seconds: 20),
+  ];
+
+  bool _unconfirmed(String convId, String tmpId) =>
+      _threads[convId]?.messages.any((m) => m.tmpId == tmpId && (m.isLocal || m.isPending)) ?? false;
+
+  Future<void> _followUpSend(String convId, String tmpId) async {
+    // Runs with the scheduler: the app proper, connected at start.
+    if (_schedTimer == null) return;
+    var waited = Duration.zero;
+    for (final at in sendFollowUps) {
+      await Future<void>.delayed(at - waited);
+      waited = at;
+      if (_disposed || !_unconfirmed(convId, tmpId)) return;
+      final t = _threads[convId];
+      if (t != null) await _refetch(t);
+    }
+  }
+
+  Future<void> _refetch(Thread thread) async {
+    try {
+      final page = await core.call('fetchMessages', {'convId': thread.convId, 'count': 20});
+      if (page is! Map<String, dynamic> || _disposed) return;
+      _applyPage(thread, page, older: false);
+    } on KcoreException catch (e) {
+      debugPrint('unconfirmed-send refresh failed: $e');
+    }
+  }
+
+  /// The slower net under [_followUpSend]: every chat with a message of ours
+  /// still unconfirmed is fetched again (every 30 s, for up to 10 minutes
+  /// after the send).
   Future<void> refreshUnconfirmed({DateTime? now}) async {
     if (conn != ConnState.connected && conn != ConnState.browserInactive) return;
     final t = now ?? DateTime.now();
@@ -1540,15 +1604,7 @@ class AppState extends ChangeNotifier {
         final age = t.difference(m.timestamp);
         return age > const Duration(seconds: 8) && age < const Duration(minutes: 10);
       });
-      if (!waiting) continue;
-      try {
-        final page =
-            await core.call('fetchMessages', {'convId': thread.convId, 'count': 20}) as Map<String, dynamic>;
-        _applyPage(thread, page, older: false);
-        notifyListeners();
-      } on KcoreException catch (e) {
-        debugPrint('unconfirmed-send refresh failed: $e');
-      }
+      if (waiting) await _refetch(thread);
     }
   }
 
