@@ -405,26 +405,48 @@ func (d *DB) AnyKnown(ctx context.Context, msgs []*gm.Message) (bool, error) {
 func Micros(t time.Time) int64 { return micros(t) }
 
 // StoreMessages stores the messages that differ from what is already here
-// and returns those. Fetching a chat's newest messages again (every time it
-// is opened) therefore changes nothing and redraws nothing.
-func (d *DB) StoreMessages(ctx context.Context, rev int64, msgs ...*gm.Message) ([]*gm.Message, error) {
-	var changed []*gm.Message
+// and returns those (changed), and which of them weren't here at all
+// (added). Fetching a chat's newest messages again (every time it is
+// opened) therefore changes nothing and redraws nothing.
+func (d *DB) StoreMessages(ctx context.Context, rev int64, msgs ...*gm.Message) (changed, added []*gm.Message, err error) {
 	for _, m := range msgs {
 		if m == nil || m.ID == "" {
 			continue
 		}
 		old, err := d.Message(ctx, m.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if old == nil {
+			added = append(added, m)
 		}
 		if old == nil || !sameMessage(&old.Message, m) {
 			changed = append(changed, m)
 		}
 	}
 	if len(changed) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
-	return changed, d.UpsertMessages(ctx, rev, changed...)
+	return changed, added, d.UpsertMessages(ctx, rev, changed...)
+}
+
+// SetReactions replaces a message's reactions (a change made here, shown
+// before the phone confirms it).
+func (d *DB) SetReactions(ctx context.Context, id string, rev int64, reactions []gm.Reaction) error {
+	raw := ""
+	if len(reactions) > 0 {
+		b, _ := json.Marshal(reactions)
+		raw = string(b)
+	}
+	_, err := d.w.ExecContext(ctx, `UPDATE messages SET reactions = ?, rev = ? WHERE id = ?`, raw, rev, id)
+	return err
+}
+
+// MarkMessageDeleted records that a message was deleted. The row stays (its
+// text leaves the search index) so the change reaches a thread that shows it.
+func (d *DB) MarkMessageDeleted(ctx context.Context, id string, rev int64) error {
+	_, err := d.w.ExecContext(ctx, `UPDATE messages SET status = 'deleted', rev = ? WHERE id = ?`, rev, id)
+	return err
 }
 
 // sameMessage reports whether storing m over old would change nothing.

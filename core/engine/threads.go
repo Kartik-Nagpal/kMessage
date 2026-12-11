@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -32,23 +33,26 @@ func (e *Engine) storeMessages(d *db.DB, msgs ...*gm.Message) error {
 	}
 	e.writeMu.Lock()
 	rev := e.q.MarkDirty()
-	changed, err := d.StoreMessages(e.ctx, rev, msgs...)
+	changed, added, err := d.StoreMessages(e.ctx, rev, msgs...)
 	if err == nil {
 		e.mu.Lock()
 		e.committed = rev
 		e.mu.Unlock()
 	}
 	e.writeMu.Unlock()
-	if err != nil || len(changed) == 0 {
+	if err != nil {
 		return err
 	}
-	var scopes []string
+	// Is one of them the phone's copy of a message sent from here?
+	scopes := e.matchEchoes(d, msgs, added)
 	for _, m := range changed {
 		if s := "thread:" + m.ConversationID; !slices.Contains(scopes, s) {
 			scopes = append(scopes, s)
 		}
 	}
-	e.q.MarkDirty(scopes...)
+	if len(scopes) > 0 {
+		e.q.MarkDirty(scopes...)
+	}
 	return nil
 }
 
@@ -340,7 +344,9 @@ func (e *Engine) loadOlder(ctx context.Context, p api.ConvParams) (api.None, err
 type chatInfo struct {
 	rcs   bool
 	me    map[string]bool
+	myID  string // the id my own messages and reactions carry
 	names map[string]string
+	files map[string]map[int]string // files on this device that attachments were sent from
 }
 
 func (e *Engine) chatInfo(ctx context.Context, d *db.DB, convID string) (chatInfo, error) {
@@ -349,10 +355,14 @@ func (e *Engine) chatInfo(ctx context.Context, d *db.DB, convID string) (chatInf
 	if err != nil || c == nil {
 		return info, err
 	}
-	info.rcs = c.IsRCS
+	info.rcs, info.myID = c.IsRCS, c.OutgoingID
+	if info.files, err = d.LocalFiles(ctx, convID); err != nil {
+		return info, err
+	}
 	for _, p := range c.Participants {
 		if p.IsMe {
 			info.me[p.ID] = true
+			info.myID = p.ID
 		}
 		if name := p.FullName; name != "" {
 			info.names[p.ID] = name
@@ -378,10 +388,17 @@ func toMessage(r *db.Row, info chatInfo) api.Message {
 		out.SenderName = info.names[r.SenderID]
 	}
 	for i, a := range r.Media {
-		out.Attachments = append(out.Attachments, api.Attachment{
+		att := api.Attachment{
 			Index: i, Name: a.Name, MimeType: a.MimeType, Size: a.Size, Width: a.Width, Height: a.Height,
 			HasFull: a.ID != "" && len(a.Key) > 0, HasThumbnail: a.ThumbnailID != "",
-		})
+		}
+		// A file sent from here keeps showing the file it was sent from.
+		if path := info.files[r.ID][i]; path != "" {
+			if _, err := os.Stat(path); err == nil {
+				att.LocalPath = path
+			}
+		}
+		out.Attachments = append(out.Attachments, att)
 	}
 	for _, re := range r.Reactions {
 		ids := re.ParticipantIDs
@@ -505,6 +522,9 @@ func (e *Engine) threadWindow(ctx context.Context, p api.ThreadWindowParams) (ap
 		return out, err
 	}
 	out.Messages = toMessages(rows, info)
+	if out.Pending, out.Scheduled, err = e.waiting(ctx, d, out.ConvID, info.myID); err != nil {
+		return out, err
+	}
 	e.mu.Lock()
 	out.LoadingOlder = e.loadingOlder[out.ConvID]
 	e.mu.Unlock()
@@ -556,7 +576,8 @@ func (e *Engine) threadChanges(ctx context.Context, p api.ThreadChangesParams) (
 		return out, err
 	}
 	out.Changed = toMessages(rows, info)
-	return out, nil
+	out.Pending, out.Scheduled, err = e.waiting(ctx, d, p.ConvID, info.myID)
+	return out, err
 }
 
 // ---- catching up ----

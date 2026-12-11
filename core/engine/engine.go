@@ -92,6 +92,12 @@ type Engine struct {
 	throttled    bool
 	mark         time.Time // the notification mark (see notifyMark)
 
+	started     time.Time           // when this run began: scheduled messages due before it are held
+	senders     map[string]int      // chats whose outgoing messages are being sent
+	watching    map[string]*watched // sends the phone accepted and hasn't confirmed, by tmp id
+	leftSending map[int64]bool      // outbox rows found "sending" at startup
+	outSignal   chan struct{}
+
 	// writeMu makes "take the next revision, write the rows" one step, so a
 	// reader that has seen revision N has seen every row stamped up to N.
 	writeMu    sync.Mutex
@@ -106,7 +112,8 @@ func New(o Options) *Engine {
 		ctx: ctx, cancel: cancel, conn: api.ConnDisconnected, inboxSignal: make(chan struct{}, 1),
 		flights: map[string]*flight{}, leftChecked: map[string]bool{}, typing: map[string]time.Time{},
 		loadingOlder: map[string]bool{}, startReached: map[string]bool{}, report: map[string]bool{},
-		wantSignal: make(chan struct{}, 1),
+		wantSignal: make(chan struct{}, 1), outSignal: make(chan struct{}, 1),
+		senders: map[string]int{}, watching: map[string]*watched{}, leftSending: map[int64]bool{},
 	}
 	e.policy = newSlotPolicy(o.Desktop, func() {
 		if !e.guest {
@@ -189,6 +196,12 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 		return api.Status{}, err
 	}
 	unread, _ := d.UnreadCount(ctx)
+	// Messages whose send was cut off by the end of the last run.
+	left, err := d.OutboxAll(ctx)
+	if err != nil {
+		d.Close()
+		return api.Status{}, err
+	}
 	if p.SessionKey != "" {
 		key, err := base64.StdEncoding.DecodeString(p.SessionKey)
 		if err != nil || len(key) != 32 {
@@ -199,7 +212,12 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 	}
 	e.mu.Lock()
 	e.db = d
-	e.committed, e.unread = max, unread
+	e.committed, e.unread, e.started = max, unread, time.Now()
+	for _, o := range left {
+		if o.State == db.OutSending {
+			e.leftSending[o.ID] = true
+		}
+	}
 	e.phoneRCS = loadPhoneRCS(ctx, d)
 	_, err = os.Stat(e.signedOutMarker())
 	e.signedOut = err == nil
@@ -208,6 +226,7 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 	e.phone.OnEvent(e.onPush)
 	e.goSafely(e.loop)
 	e.goSafely(e.wantLoop)
+	e.goSafely(e.outLoop)
 	if e.phone.HasSession() && !e.offline {
 		e.goSafely(func() { e.connect() })
 	}
@@ -253,6 +272,10 @@ func (e *Engine) Shutdown() {
 
 // Status is the app's state apart from chats.
 func (e *Engine) Status() api.Status {
+	held := []api.Message{}
+	if d, err := e.opened(); err == nil {
+		held = e.held(e.ctx, d)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return api.Status{
@@ -266,7 +289,7 @@ func (e *Engine) Status() api.Status {
 		History:        api.HistoryProgress{Phase: api.HistoryIdle},
 		Phone:          e.phoneRCS,
 		UnreadChats:    e.unread,
-		Held:           []api.Message{},
+		Held:           held,
 		Rev:            e.q.Rev(),
 	}
 }
@@ -297,6 +320,17 @@ func (e *Engine) Register(s *api.Server) {
 	api.Handle(s, "threadWindow", e.threadWindow)
 	api.Handle(s, "threadChanges", e.threadChanges)
 	api.Handle(s, "loadOlder", e.loadOlder)
+
+	api.Handle(s, "draft", e.draft)
+	api.Handle(s, "setDraft", e.setDraft)
+	api.Handle(s, "sendText", e.sendText)
+	api.Handle(s, "sendDraft", e.sendDraft)
+	api.Handle(s, "retrySend", e.retrySend)
+	api.Handle(s, "discardSend", e.discardSend)
+	api.Handle(s, "sendNow", e.sendNow)
+	api.Handle(s, "editScheduled", e.editScheduled)
+	api.Handle(s, "react", e.react)
+	api.Handle(s, "deleteMessage", e.deleteMessage)
 }
 
 // flight is a request in progress that later callers wait for instead of

@@ -52,6 +52,14 @@ type Phone struct {
 	AcceptDelay time.Duration
 	// EchoFirst pushes the echo before the send call returns.
 	EchoFirst bool
+	// SendHangs makes a send never answer: the call returns only when its
+	// context ends (the app is killed, or gives up). SendLost says whether
+	// the phone got such a message anyway (false) or not (true).
+	SendHangs, SendLost bool
+	// NoTmpID makes the phone drop the sender's id from its echo.
+	NoTmpID bool
+	// SendVanishes makes the phone accept a send and then never have it.
+	SendVanishes bool
 	// IgnoreActions makes archive, mute and mark-unread answer "success" and
 	// change nothing, as the real phone does for requests it doesn't understand.
 	IgnoreActions bool
@@ -455,7 +463,7 @@ func (p *Phone) FetchMessages(_ context.Context, convID string, count int, curso
 }
 
 // send is the shared part of SendText and SendFile.
-func (p *Phone) send(method, convID, text string, media []gm.Media, opts gm.SendOptions) (string, error) {
+func (p *Phone) send(ctx context.Context, method, convID, text string, media []gm.Media, opts gm.SendOptions) (string, error) {
 	if err := p.begin(method, convID, text, opts.TmpID, opts.ReplyToID); err != nil {
 		return "", err
 	}
@@ -464,18 +472,28 @@ func (p *Phone) send(method, convID, text string, media []gm.Media, opts gm.Send
 	}
 	p.mu.Lock()
 	echoDelay, acceptDelay, echoFirst := p.EchoDelay, p.AcceptDelay, p.EchoFirst
-	p.mu.Unlock()
-	echo := func() {
-		p.Receive(gm.Message{
-			ConversationID: convID, FromMe: true, Timestamp: time.Now(), Text: text, Media: media,
-			ReplyToID: opts.ReplyToID, Status: gm.StatusSent, TmpID: opts.TmpID,
-		})
+	hangs, lost, vanishes := p.SendHangs, p.SendLost, p.SendVanishes
+	tmpID := opts.TmpID
+	if p.NoTmpID {
+		tmpID = ""
 	}
+	p.mu.Unlock()
+	msg := gm.Message{ConversationID: convID, FromMe: true, Timestamp: time.Now(), Text: text, Media: media,
+		ReplyToID: opts.ReplyToID, Status: gm.StatusSent, TmpID: tmpID}
+	echo := func() { p.Receive(msg) }
 	switch {
+	case hangs:
+		if !lost {
+			p.mu.Lock()
+			p.store(msg)
+			p.mu.Unlock()
+		}
+		<-ctx.Done()
+		return "", ctx.Err()
+	case vanishes:
 	case echoDelay < 0: // the push is lost; the message is still on the phone
 		p.mu.Lock()
-		p.store(gm.Message{ConversationID: convID, FromMe: true, Timestamp: time.Now(), Text: text, Media: media,
-			ReplyToID: opts.ReplyToID, Status: gm.StatusSent, TmpID: opts.TmpID})
+		p.store(msg)
 		p.mu.Unlock()
 	case echoFirst:
 		echo()
@@ -489,17 +507,17 @@ func (p *Phone) send(method, convID, text string, media []gm.Media, opts gm.Send
 	return opts.TmpID, nil
 }
 
-func (p *Phone) SendText(_ context.Context, convID, text string, opts gm.SendOptions) (string, error) {
-	return p.send("SendText", convID, text, nil, opts)
+func (p *Phone) SendText(ctx context.Context, convID, text string, opts gm.SendOptions) (string, error) {
+	return p.send(ctx, "SendText", convID, text, nil, opts)
 }
 
-func (p *Phone) SendFile(_ context.Context, convID, path, caption string, opts gm.SendOptions) (string, error) {
+func (p *Phone) SendFile(ctx context.Context, convID, path, caption string, opts gm.SendOptions) (string, error) {
 	name := path[strings.LastIndexAny(path, `/\`)+1:]
 	p.mu.Lock()
 	p.nextID++
 	media := gm.Media{ID: fmt.Sprintf("media%d", p.nextID), Name: name, MimeType: opts.MIME, Key: []byte("k")}
 	p.mu.Unlock()
-	return p.send("SendFile", convID, caption, []gm.Media{media}, opts)
+	return p.send(ctx, "SendFile", convID, caption, []gm.Media{media}, opts)
 }
 
 func (p *Phone) React(_ context.Context, convID, msgID, emoji string, remove bool) error {

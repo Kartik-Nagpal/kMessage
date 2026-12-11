@@ -163,6 +163,19 @@ func fileMIME(path string, data []byte, given string) string {
 	return strings.ToLower(t)
 }
 
+// MIMEOf is the type a file would be sent as: by its name, else by its
+// first bytes.
+func MIMEOf(path string) string {
+	var head []byte
+	if f, err := os.Open(path); err == nil {
+		buf := make([]byte, 512)
+		n, _ := io.ReadFull(f, buf)
+		head = buf[:n]
+		f.Close()
+	}
+	return fileMIME(path, head, "")
+}
+
 func (c *Core) buildSend(ctx context.Context, convID string, opts SendOptions) (*gmproto.SendMessageRequest, error) {
 	conv, err := c.conversation(ctx, convID)
 	if err != nil {

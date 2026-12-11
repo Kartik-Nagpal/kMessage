@@ -134,6 +134,7 @@ func (e *Engine) onState(ev gm.Event) {
 // Whatever was pushed meanwhile may have been missed, so ask.
 func (e *Engine) onConnected(was api.ConnState) {
 	e.signalWants()
+	e.pump() // messages that waited for the connection
 	e.goSafely(func() {
 		if err := e.catchUp(e.ctx); err != nil {
 			e.log.Warn().Err(err).Msg("catching up after connecting failed")

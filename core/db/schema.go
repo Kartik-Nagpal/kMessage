@@ -157,6 +157,15 @@ CREATE TABLE outbox (
 );
 CREATE INDEX outbox_conv ON outbox(conv_id, id);
 
+-- Files on this device that are the content of an attachment sent from
+-- here, so its bubble keeps showing the file it was sent from.
+CREATE TABLE local_files (
+  msg_id TEXT NOT NULL,
+  idx    INTEGER NOT NULL,
+  path   TEXT NOT NULL,
+  PRIMARY KEY (msg_id, idx)
+) WITHOUT ROWID;
+
 -- Mark-as-read asked for (from a notification) before it could be done.
 CREATE TABLE pending_reads (
   conv_id    TEXT PRIMARY KEY,
