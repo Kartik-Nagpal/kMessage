@@ -40,6 +40,7 @@ import (
 
 	"kmessage/core/api"
 	"kmessage/core/db"
+	"kmessage/core/engine"
 	kcore "kmessage/core/gm"
 )
 
@@ -51,6 +52,7 @@ var (
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
 	dataPath string
+	eng      *engine.Engine
 )
 
 func main() {} // required for c-shared
@@ -109,7 +111,12 @@ func kcore_init(cDataDir, cLevel *C.char) *C.char {
 	bgCtx, bgCancel = context.WithCancel(context.Background())
 	server.Base = bgCtx
 	server.Emit = queue.Push
+	eng = engine.New(engine.Options{
+		Dir: dataDir, Phone: core, Queue: queue, Log: log.With().Str("component", "engine").Logger(),
+		Desktop: runtime.GOOS != "android",
+	})
 	registerHandlers()
+	eng.Register(server)
 	return cjson(response{OK: true, Result: map[string]any{"hasSession": core.HasSession(), "dataDir": dataDir}})
 }
 

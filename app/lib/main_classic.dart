@@ -25,6 +25,10 @@ class ClassicApp extends StatelessWidget {
         'SQLite ${check.sqlite} with full-text search',
         'Core: ${check.go} on ${check.os}/${check.arch}',
       ],
+      if (boot.status case final st?) ...[
+        'Engine: open, ${st.hasSession ? 'paired' : 'not paired'}, connection ${st.conn.wire}',
+        if (st.import.total > 0) 'Brought over ${st.import.total} messages from the previous version',
+      ],
       if (boot.dataDir.isNotEmpty) 'Data folder: ${boot.dataDir}',
     ];
     return CupertinoApp(

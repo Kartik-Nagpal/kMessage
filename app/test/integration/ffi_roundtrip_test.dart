@@ -25,6 +25,15 @@ void main() {
     final many = await Future.wait([for (var i = 0; i < 20; i++) engine.selfCheck()]);
     expect(many.map((b) => b.sqlite).toSet(), {info.sqlite});
 
+    // A long call (open) answers through the event stream; a sync read works after it.
+    final status = await engine.open();
+    expect(status.open, isTrue);
+    expect(status.hasSession, isFalse);
+    expect(status.conn, ConnState.disconnected);
+    expect(engine.statusSync().dataDir, dir.path);
+    expect(File('${dir.path}/kmessage.db').existsSync(), isTrue);
+    addTearDown(engine.shutdown);
+
     // An unknown method is an error with a code, not a crash.
     await expectLater(
       transport.call('noSuchMethod', const {}),

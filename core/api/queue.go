@@ -46,6 +46,16 @@ func (q *Queue) MarkDirty(scopes ...string) int64 {
 	return rev
 }
 
+// SetRev moves the revision counter forward to at least rev (continuing
+// after a restart from what the database holds).
+func (q *Queue) SetRev(rev int64) {
+	q.mu.Lock()
+	if rev > q.rev {
+		q.rev = rev
+	}
+	q.mu.Unlock()
+}
+
 // Rev is the current revision: it grows with every change.
 func (q *Queue) Rev() int64 {
 	q.mu.Lock()

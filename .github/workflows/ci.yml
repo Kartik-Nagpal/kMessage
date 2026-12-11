@@ -46,6 +46,8 @@ jobs:
         run: core/build.sh vet
       - name: Test
         run: core/build.sh test
+      - name: Test for data races (the engine and what it is built on)
+        run: core/build.sh test -race ./engine/ ./api/ ./gm/gmfake/ ./lock/
       - name: Windows core (kcore.dll) and kcli.exe
         run: |
           core/build-windows-dll.sh
