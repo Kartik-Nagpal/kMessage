@@ -13,7 +13,7 @@ import 'settings_page.dart';
 import 'swipe_actions.dart';
 import 'theme.dart';
 
-/// Sidebar: iMessage pinned-bubble grid above the swipeable conversation list.
+/// Sidebar: pinned-bubble grid above the swipeable conversation list.
 class ChatList extends StatefulWidget {
   const ChatList({super.key, required this.onOpen, this.folder, this.compact = false});
   final ValueChanged<String> onOpen;
@@ -657,7 +657,7 @@ class _ChatRow extends StatelessWidget {
   }
 }
 
-/// iMessage pinned conversations: large avatar bubbles in a 3-column grid.
+/// Pinned conversations: large avatar bubbles in a 3-column grid.
 /// Drag a pin onto another to reorder; right-click for the menu.
 class PinnedGrid extends StatelessWidget {
   const PinnedGrid({super.key, required this.pins, required this.onOpen});
@@ -769,7 +769,7 @@ class _PinBubble extends StatelessWidget {
                       ),
                     ),
                   ),
-                // iMessage shows the latest unread/typing as a small bubble over the pin.
+                // The latest unread/typing shows as a small bubble over the pin.
                 if (typing || unread)
                   Positioned(
                     top: -8,
