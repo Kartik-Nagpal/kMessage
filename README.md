@@ -352,6 +352,29 @@ there. The same applies on a computer, where the notification brings up the wind
 window never opens by itself. (Debug builds have Settings → Account → Simulate sign-out to try
 this; restarting kMessage undoes it.)
 
+**Startup time** (measured 2026-12-10 on a Galaxy Z Fold5, profile build, Wi-Fi, 151k cached
+messages; four cold starts each; times from the start of the app's code):
+
+| | Before | After |
+|---|---|---|
+| Tap to first frame (Android's own launch time) | 380–490 ms | 460–500 ms (unchanged) |
+| Chats on screen (from the cache) | 110–130 ms | 110–130 ms |
+| Connected | 310–430 ms | 340–430 ms |
+| Newest chats current | 4.0–4.2 s | 2.0–2.4 s |
+| Whole chat list (150) current | 4.0–4.2 s | 4.3–5.2 s |
+| Background wake-up: connected → caught up and notified | not measured (it waited for one full list, about 3 s) | 0.84 s (one sample) |
+
+The phone answers a list of 20 chats in about 1.1 s and of 150 in about 3.2 s, and that round
+trip was the whole wait: the app's own start (cache, state, first frame) takes about 0.12 s. So
+after connecting kMessage asks for the newest 25 chats alongside the full list and shows them as
+soon as they are back; a catch-up (wake-up, or coming back to the app) notifies from the short
+list, fetches the unread chats at the same time instead of one after another, and lets the full
+list follow. Two callers wanting the same list share one request (a background start used to
+ask twice). The full list now finishes a little later, since the phone answers the short one
+first. libgm itself waits about 3 s after connecting before it takes Google's active slot; that
+is unchanged. Lines starting `kmessage-timing:` in logcat (tag `flutter`) give these times on
+any build. `kcore.log` is cut back to its last 2 MB when it passes 10 MB.
+
 **Not yet confirmed on a real device**: the wake-up path (2) in practice — a test message sent to
 yourself didn't produce a Google Messages notification, so it hasn't fired yet (logcat tag
 `kmessage-listener` shows it) — and whether Samsung's battery management closes the live
@@ -441,6 +464,13 @@ Add `-loglevel debug` before the command to see libgm internals, or `-json` for 
   Google → kMessage pin sync works. To build it, capture the request messages.google.com sends
   when pinning (libgm's `manualdecrypt` tool), then add a `setPinned` call in `core/messaging.go`
   and replace the `TODO(pin-write)` in `AppState.togglePin`.
+  A lead, not confirmed: in the update request the status field has the same number (12) as in
+  the conversation itself, so the request may reuse the conversation's field numbers, which
+  would make field 26 the pin flag. A capture would settle it.
+- **Archive from kMessage didn't stick for one chat** (seen 2026-12-10): after a message was
+  sent to an archived chat (which moves it to the inbox), Archive in kMessage was accepted by the
+  phone three times, yet the phone still lists the chat in the inbox. Not investigated yet;
+  archiving it in Google Messages itself works around it.
 - **Desktop app memory is above the 150 MB target**: ~332 MB RSS (~228 MB PSS) for a release
   build with the full 150k-message cache, flat while history downloads. Measured breakdown
   (`/proc/<pid>/smaps`, NVIDIA GPU): ~100 MB NVIDIA driver, ~46 MB Mesa/LLVM, ~13 MB Flutter

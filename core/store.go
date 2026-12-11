@@ -289,3 +289,33 @@ func requireCookies(c map[string]string) (map[string]string, error) {
 	}
 	return c, nil
 }
+
+// TrimLog keeps a log file from growing without bound: once it is over max
+// bytes, only its last keep bytes stay (from the start of a line). The core's
+// debug log is what diagnoses a connection problem after the fact, so it is
+// trimmed rather than turned down.
+func TrimLog(path string, max, keep int64) error {
+	st, err := os.Stat(path)
+	if err != nil || st.Size() <= max {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	tail := make([]byte, keep)
+	n, err := f.ReadAt(tail, st.Size()-keep)
+	if err != nil && n == 0 {
+		return err
+	}
+	tail = tail[:n]
+	if i := strings.IndexByte(string(tail), '\n'); i >= 0 {
+		tail = tail[i+1:]
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, tail, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}

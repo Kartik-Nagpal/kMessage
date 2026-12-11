@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import '../core_bridge/kcore.dart';
 import '../state/app_state.dart';
+import 'timing.dart';
 
 class AndroidBridge {
   /// Gives the core the key its session file is encrypted with. The key is
@@ -110,6 +111,7 @@ class AndroidBridge {
 
   Future<void> _catchUp(bool fresh) async {
     if (!state.hasSession) return;
+    final timing = WakeTiming();
     final now = DateTime.now();
     if (state.conn == ConnState.browserInactive) {
       // The usual case with kMessage also running on a computer.
@@ -132,8 +134,10 @@ class AndroidBridge {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     if (state.conn != ConnState.connected) return;
+    timing.mark('connected');
     // Fetch what arrived (notifies), then leave a moment for stragglers.
     await state.catchUp();
+    timing.mark('caught up');
     await Future<void>.delayed(settle);
     await _wake.invokeMethod('drained');
   }

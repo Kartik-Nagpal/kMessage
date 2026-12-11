@@ -178,3 +178,29 @@ func TestStaticKeyMustBe32Bytes(t *testing.T) {
 		t.Fatalf("err=%v storage=%q", err, s.Storage())
 	}
 }
+
+func TestTrimLog(t *testing.T) {
+	path := t.TempDir() + "/kcore.log"
+	var b bytes.Buffer
+	for i := 0; i < 1000; i++ {
+		b.WriteString("{\"line\":" + string(rune('0'+i%10)) + "}\n")
+	}
+	if err := os.WriteFile(path, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Under the limit: untouched.
+	if err := TrimLog(path, 1<<20, 100); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); len(got) != b.Len() {
+		t.Fatalf("trimmed a small log to %d bytes", len(got))
+	}
+	// Over it: the newest part stays, starting at a whole line.
+	if err := TrimLog(path, 1000, 105); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	if len(got) == 0 || len(got) > 105 || got[0] != '{' || !bytes.HasSuffix(b.Bytes(), got) {
+		t.Fatalf("kept %d bytes: %q", len(got), got)
+	}
+}

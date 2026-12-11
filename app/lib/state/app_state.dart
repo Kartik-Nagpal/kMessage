@@ -14,6 +14,7 @@ import '../services/backfill.dart';
 import '../services/device_conditions.dart';
 import '../services/notifications.dart';
 import '../services/session_policy.dart';
+import '../services/timing.dart';
 import '../services/video_frame.dart';
 import '../services/voice_recorder.dart';
 import 'settings.dart';
@@ -1143,19 +1144,39 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _refreshWhenConnected() async {
-    for (var i = 0; i < 90 && conn != ConnState.connected; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+    for (var i = 0; i < 450 && conn != ConnState.connected; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     if (conn == ConnState.connected) {
-      await refreshConversations();
+      // The newest chats too: the phone answers a short list in about a
+      // second, the full one in about three. Both are asked for at once.
+      final recent = refreshConversations(count: recentChats);
+      final all = refreshConversations();
+      await recent;
+      timingMark('recent chats refreshed');
+      await all;
+      timingMark('chats refreshed');
       _maybeStartBackfill();
       unawaited(refreshContacts());
     }
   }
 
-  Future<void> refreshConversations() async {
+  /// How many of the newest chats the quick refresh asks for.
+  static const recentChats = 25;
+
+  final Map<int, Future<void>> _listing = {};
+
+  /// Reloads the newest [count] inbox chats from the phone. Callers asking
+  /// for the same list while one is on its way share it (a background start
+  /// asks from both the connect and the catch-up).
+  Future<void> refreshConversations({int count = 150}) =>
+      _listing[count] ??= _refreshConversations(count).whenComplete(() {
+        _listing.remove(count); // (not returned: whenComplete would wait on it)
+      });
+
+  Future<void> _refreshConversations(int count) async {
     try {
-      final res = await core.call('listConversations', {'count': 150}) as List?;
+      final res = await core.call('listConversations', {'count': count}) as List?;
       final convs = [for (final c in res ?? const []) Conversation(c as Map<String, dynamic>)];
       for (final c in convs) {
         _dismissIfRead(c, wasUnread: _convs[c.id]?.unread ?? false);
@@ -1304,22 +1325,31 @@ class AppState extends ChangeNotifier {
   Future<void> _catchUp() async {
     if (!hasSession || conn != ConnState.connected) return;
     final mark = _notifyMark;
-    await refreshConversations();
+    // What arrived is at the top of the list: the short list is enough to
+    // notify from, and comes back sooner. The full one follows.
+    await refreshConversations(count: recentChats);
+    unawaited(refreshConversations());
     final open = selectedId;
     final missed = <Message>[];
     final behind = [
       for (final c in _convs.values)
         if (c.unread && c.lastMessageAt.isAfter(mark) && !c.archived && !c.blocked) c
     ]..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
-    for (final c in behind.take(8)) {
-      if (c.id == open) continue; // fetched below
-      try {
-        final page = await core.call('fetchMessages', {'convId': c.id, 'count': 10}) as Map<String, dynamic>;
-        missed.addAll([for (final m in (page['messages'] as List? ?? const [])) Message(m as Map<String, dynamic>)]);
-      } on KcoreException catch (e) {
-        debugPrint('catch-up fetch failed: $e');
-      }
-    }
+    // All at once: each is its own round trip to the phone.
+    await Future.wait([
+      for (final c in behind.take(8))
+        if (c.id != open) // fetched below
+          () async {
+            try {
+              final page =
+                  await core.call('fetchMessages', {'convId': c.id, 'count': 10}) as Map<String, dynamic>;
+              missed.addAll(
+                  [for (final m in (page['messages'] as List? ?? const [])) Message(m as Map<String, dynamic>)]);
+            } on KcoreException catch (e) {
+              debugPrint('catch-up fetch failed: $e');
+            }
+          }()
+    ]);
     final t = open == null ? null : _threads[open];
     if (t != null) {
       await _fetchLatest(t);
@@ -1588,8 +1618,9 @@ class AppState extends ChangeNotifier {
     }
     if (conn != ConnState.connected) return;
     try {
-      final all = await core.call('listContacts') as List? ?? const [];
-      final top = await core.call('listTopContacts') as List? ?? const [];
+      final (allRes, topRes) = await (core.call('listContacts'), core.call('listTopContacts')).wait;
+      final all = allRes as List? ?? const [];
+      final top = topRes as List? ?? const [];
       _phoneContacts = [for (final c in all) Contact.fromJson(c as Map<String, dynamic>)];
       _topContacts = [for (final c in top) Contact.fromJson(c as Map<String, dynamic>)];
       db.setKv(
@@ -1784,6 +1815,7 @@ class AppState extends ChangeNotifier {
         }
         // Reconnects (e.g. after the phone was offline) resume the backfill.
         if (was != ConnState.connected && conn == ConnState.connected) {
+          timingMark('connected');
           if (_convs.isNotEmpty) _maybeStartBackfill();
           avatars.resume();
           _runDeferred();

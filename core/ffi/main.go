@@ -90,6 +90,8 @@ func kcore_init(cDataDir, cLevel *C.char) *C.char {
 	if err != nil || C.GoString(cLevel) == "" {
 		lvl = zerolog.InfoLevel
 	}
+	// Over 10 MB (a few weeks of debug logging): keep the last 2 MB.
+	_ = kcore.TrimLog(filepath.Join(dataDir, "kcore.log"), 10<<20, 2<<20)
 	logFile, err := os.OpenFile(filepath.Join(dataDir, "kcore.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return cjson(response{Error: err.Error()})
