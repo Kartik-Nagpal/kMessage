@@ -16,21 +16,28 @@ import (
 	"go.mau.fi/mautrix-gmessages/pkg/libgm"
 )
 
-// DefaultDataDir returns $XDG_DATA_HOME/kmessage (or the OS equivalent).
+// dataDirName is the data folder's name under the OS's per-user data root.
+//
+// rebuild-only (.next): while the rebuild is developed beside the installed
+// app it must never open that app's folder (it would import and then delete
+// its cache). Back to "kmessage" (Windows: "kMessage") at cutover.
+const dataDirName = "kmessage-next"
+
+// DefaultDataDir returns $XDG_DATA_HOME/<dataDirName> (or the OS equivalent).
 func DefaultDataDir() string {
 	if dir := os.Getenv("KMESSAGE_DATA_DIR"); dir != "" {
 		return dir
 	}
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
-		return filepath.Join(xdg, "kmessage")
+		return filepath.Join(xdg, dataDirName)
 	}
 	if runtime.GOOS == "windows" {
 		if dir, err := os.UserConfigDir(); err == nil { // %AppData%
-			return filepath.Join(dir, "kMessage")
+			return filepath.Join(dir, dataDirName)
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil {
-		return filepath.Join(home, ".local", "share", "kmessage")
+		return filepath.Join(home, ".local", "share", dataDirName)
 	}
 	return "kmessage-data"
 }

@@ -1,0 +1,2 @@
+# Go build tags for the core, one per line. Read by build.sh and app/windows/CMakeLists.txt.
+sqlite_fts5

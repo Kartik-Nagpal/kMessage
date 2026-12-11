@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 	"unsafe"
@@ -33,6 +34,7 @@ import (
 	"github.com/rs/zerolog"
 
 	kcore "kmessage/core"
+	"kmessage/core/db"
 )
 
 var (
@@ -41,6 +43,7 @@ var (
 	events   = make(chan []byte, 4096)
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
+	dataPath string
 )
 
 func main() {} // required for c-shared
@@ -97,6 +100,7 @@ func kcore_init(cDataDir, cLevel *C.char) *C.char {
 		return cjson(response{Error: err.Error()})
 	}
 	log := zerolog.New(logFile).Level(lvl).With().Timestamp().Logger()
+	dataPath = dataDir
 	core = kcore.New(dataDir, log)
 	// Desktop: the session file is encrypted with a key in the system
 	// keyring. (Nil on Android, where the app hands over a key unwrapped by
@@ -200,6 +204,14 @@ func dispatch(method string, raw json.RawMessage) (any, error) {
 		return map[string]any{
 			"state": core.State(), "hasSession": core.HasSession(), "sessionStorage": core.Store.Storage(),
 		}, nil
+
+	case "selfCheck":
+		// Proves this build's SQLite has full-text search (see db.SelfCheck).
+		v, err := db.SelfCheck(dataPath)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"sqlite": v, "go": runtime.Version(), "os": runtime.GOOS, "arch": runtime.GOARCH}, nil
 
 	case "sessionKey":
 		key, err := base64.StdEncoding.DecodeString(p.Key)

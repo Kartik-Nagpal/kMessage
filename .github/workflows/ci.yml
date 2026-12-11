@@ -1,0 +1,195 @@
+# Builds and tests kMessage for Linux, Android and Windows on every push.
+#
+# No secrets are used: the Android build here is debug-signed (the release
+# key stays on the maintainer's machine), so these artifacts are for testing.
+# Releases are still made locally with release.sh, which takes the Windows
+# build from this workflow's run for the released commit.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Pinned to what is used locally; change them together with the local toolchain.
+  GO_VERSION: "1.27.x"
+  FLUTTER_VERSION: "3.50.1"
+  VARIANT: classic
+
+jobs:
+  core:
+    name: Go core
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: core/go.sum
+      - name: MinGW (cross-compiles the Windows core)
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - name: Formatting
+        working-directory: core
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - name: Vet
+        run: core/build.sh vet
+      - name: Test
+        run: core/build.sh test
+      - name: Windows core (kcore.dll) and kcli.exe
+        run: |
+          core/build-windows-dll.sh
+          GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc core/build.sh kcli bin/kcli.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-windows
+          path: |
+            core/bin/kcore.dll
+            core/bin/kcli.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  linux:
+    name: Linux app
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: core/go.sum
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libmpv-dev \
+            libayatana-appindicator3-dev
+      - name: Analyze
+        working-directory: app
+        run: flutter pub get && flutter analyze
+      - name: Test
+        working-directory: app
+        run: flutter test
+      - name: Build
+        working-directory: app
+        run: flutter build linux --release -t lib/main_$VARIANT.dart --dart-define=KM_VARIANT=$VARIANT
+      - name: Package
+        run: |
+          pkg=kMessage-${GITHUB_SHA::7}-linux-x64-$VARIANT
+          mkdir -p out/$pkg
+          cp -a app/build/linux/x64/release/bundle/. out/$pkg/
+          cp app/linux/packaging/install.sh out/$pkg/
+          tar -C out --owner=0 --group=0 -czf out/$pkg.tar.gz $pkg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: out/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  android:
+    name: Android app
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: core/go.sum
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Accept Android SDK licences (Gradle then downloads what the build asks for)
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - name: Build (debug-signed)
+        working-directory: app
+        run: flutter build apk --debug --target-platform android-arm64 -t lib/main_$VARIANT.dart --dart-define=KM_VARIANT=$VARIANT
+      - name: Name the APK
+        run: mkdir -p out && cp app/build/app/outputs/flutter-apk/app-debug.apk out/kMessage-${GITHUB_SHA::7}-android-$VARIANT-debug.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: out/*.apk
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  windows:
+    name: Windows app
+    needs: core
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: core-windows
+          path: core-windows
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: core/go.sum
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: The cross-built core runs here and has full-text search
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\kdata" | Out-Null
+          & core-windows\kcli.exe -data "$env:RUNNER_TEMP\kdata" dbcheck
+          if ($LASTEXITCODE -ne 0) { throw "kcli dbcheck failed" }
+      - name: Windows-only core tests (data-folder lock, replacing files in use)
+        working-directory: core
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: go test ./lock/ ./update/
+      - name: install.ps1 parses
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
+      - name: Build
+        working-directory: app
+        shell: pwsh
+        env:
+          KCORE_DLL: ${{ github.workspace }}\core-windows\kcore.dll
+        run: flutter build windows --release -t lib/main_$env:VARIANT.dart --dart-define=KM_VARIANT=$env:VARIANT
+      - name: The app bundles the core built from this commit
+        shell: pwsh
+        run: |
+          $a = (Get-FileHash core-windows\kcore.dll).Hash
+          $b = (Get-FileHash app\build\windows\x64\runner\Release\kcore.dll).Hash
+          if ($a -ne $b) { throw "the bundled kcore.dll is not the one built from this commit" }
+      - name: Package
+        shell: pwsh
+        run: |
+          $pkg = "kMessage-$($env:GITHUB_SHA.Substring(0,7))-windows-x64-$env:VARIANT"
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Compress-Archive -Path app\build\windows\x64\runner\Release\* -DestinationPath "out\$pkg.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: out/*.zip
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

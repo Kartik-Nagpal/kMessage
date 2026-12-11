@@ -31,6 +31,7 @@ import (
 	"github.com/rs/zerolog"
 
 	kcore "kmessage/core"
+	"kmessage/core/db"
 )
 
 var (
@@ -47,6 +48,7 @@ usage: kcli [global flags] <command> [args]
 commands:
   pair -cookies FILE           pair via Google account (cookies exported from a private browser window)
   status                       show session info and connection state
+  dbcheck                      check the SQLite built into this binary (no phone needed)
   list [-n N] [-folder F]      list conversations (F = inbox|archive|spam)
   history CONV [-n N]          show recent messages in a conversation
   tail [-log FILE]             connect and stream live events (use for session soak tests)
@@ -92,6 +94,15 @@ func main() {
 	core.AutoReclaim = true                       // nothing else decides for a CLI; see Core.AutoReclaim
 	cmd, args := flag.Arg(0), flag.Args()[1:]
 	switch cmd {
+	case "dbcheck":
+		// No phone needed: checks the SQLite built into this binary.
+		var v string
+		if err = os.MkdirAll(*dataDir, 0o700); err == nil {
+			v, err = db.SelfCheck(*dataDir)
+		}
+		if err == nil {
+			fmt.Printf("SQLite %s with full-text search: ok\n", v)
+		}
 	case "pair":
 		err = cmdPair(ctx, core, args)
 	case "status":

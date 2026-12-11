@@ -18,6 +18,9 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app="$root/app"
 
 dry=0
+# The UI variant to release (one for now; see docs/adding-a-ui.md).
+variant=classic
+target=(-t "lib/main_$variant.dart" "--dart-define=KM_VARIANT=$variant")
 pre=()
 for arg in "$@"; do
   case "$arg" in
@@ -75,7 +78,7 @@ say "Building $tag (build $code)"
 # One APK, 64-bit ARM only (abiFilters in android/app/build.gradle.kts).
 # Don't switch to --split-per-abi later: it changes the version codes, and
 # installs from these APKs stop updating.
-(cd "$app" && flutter build apk --release --target-platform android-arm64)
+(cd "$app" && flutter build apk --release --target-platform android-arm64 "${target[@]}")
 apk="$app/build/app/outputs/flutter-apk/app-release.apk"
 
 say "Checking the signature"
@@ -91,7 +94,7 @@ out="$rel/kMessage-$name.apk"
 cp "$apk" "$out"
 
 say "Building the Linux app"
-(cd "$app" && flutter build linux --release)
+(cd "$app" && flutter build linux --release "${target[@]}")
 bundle="$app/build/linux/x64/release/bundle"
 pkg="kMessage-$name-linux-x64"
 mkdir "$rel/$pkg"

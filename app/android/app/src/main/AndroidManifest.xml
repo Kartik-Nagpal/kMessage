@@ -6,7 +6,7 @@
     <!-- Voice messages (asked for the first time the microphone button is used). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <application
-        android:label="kMessage"
+        android:label="${appLabel}"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:enableOnBackInvokedCallback="true">
@@ -64,7 +64,7 @@
         <service
             android:name=".GmListener"
             android:exported="true"
-            android:label="kMessage"
+            android:label="${appLabel}"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
