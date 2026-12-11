@@ -1,7 +1,8 @@
 // Android background delivery (see android/.../GmListener.kt): Google
-// Messages' notification wakes us; we make sure the connection is fresh,
-// give the server a moment to replay what we missed (which notifies as usual),
-// then tell the listener it may dismiss Google's notification.
+// Messages' notification wakes us. In the background kMessage doesn't hold
+// Google's active web session (session_policy.dart), so each wake-up takes
+// it (or reconnects a dead socket), fetches what arrived, which notifies as
+// usual, then tells the listener it may dismiss Google's notification.
 
 import 'dart:async';
 
@@ -11,7 +12,7 @@ import 'package:flutter/services.dart';
 import '../state/app_state.dart';
 
 class AndroidBridge {
-  AndroidBridge(this.state, {MethodChannel? wake, MethodChannel? android, this.settle = const Duration(seconds: 5)})
+  AndroidBridge(this.state, {MethodChannel? wake, MethodChannel? android, this.settle = const Duration(seconds: 2)})
       : _wake = wake ?? const MethodChannel('kmessage/wake'),
         _android = android ?? const MethodChannel('kmessage/android');
 
@@ -19,6 +20,8 @@ class AndroidBridge {
   final MethodChannel _wake, _android;
   final Duration settle;
   Future<void>? _running;
+  bool _again = false;
+  final List<void Function()> _actions = [];
   DateTime _lastReconnect = DateTime.fromMillisecondsSinceEpoch(0);
 
   static AndroidBridge? instance;
@@ -28,31 +31,94 @@ class AndroidBridge {
     _wake.setMethodCallHandler((call) async {
       if (call.method == 'wake') unawaited(onWake());
     });
+    _android.setMethodCallHandler((call) async {
+      if (call.method == 'contentInserted') onContentInserted((call.arguments as Map?)?['path'] as String?);
+    });
   }
 
-  /// Coalesces bursts of wake-ups into one catch-up. [fresh]: the app was
-  /// just started by the wake-up and is already connecting, so no reconnect
-  /// (the "wake" message itself arrived before Dart was listening).
-  Future<void> onWake({bool fresh = false}) => _running ??= _catchUp(fresh).whenComplete(() => _running = null);
+  /// A picture chosen on the keyboard (its clipboard, a GIF, a sticker),
+  /// already copied to [path] by MainActivity; null if it couldn't be read.
+  /// It goes to the open chat, whose message box the keyboard was typing in.
+  void onContentInserted(String? path) {
+    if (path == null) {
+      state.showError('Couldn’t read that picture from the keyboard.');
+      return;
+    }
+    final open = state.selectedId;
+    if (open == null || state.composing) return;
+    state.addAttachmentFiles(open, [path]);
+  }
+
+  /// One catch-up at a time. A wake-up that arrives during one (a message
+  /// that came after its fetch) runs one more afterwards. [fresh]: the app
+  /// was just started by the wake-up and is already connecting, so no
+  /// reconnect (the "wake" message itself arrived before Dart was listening).
+  Future<void> onWake({bool fresh = false}) {
+    final running = _running;
+    if (running != null) {
+      _again = true;
+      return running;
+    }
+    return _running = _run(fresh).whenComplete(() => _running = null);
+  }
+
+  Future<void> _run(bool fresh) async {
+    try {
+      await _catchUp(fresh);
+      while (_again || _actions.isNotEmpty) {
+        if (_again) {
+          _again = false;
+          await _catchUp(false);
+        }
+        if (_actions.isNotEmpty) {
+          // Notification actions run on the fresh connection, and the sync
+          // service stays up a moment longer so their request gets out.
+          final run = List.of(_actions);
+          _actions.clear();
+          for (final a in run) {
+            a();
+          }
+          await Future<void>.delayed(settle);
+        }
+      }
+    } finally {
+      _again = false;
+      // Done, or failed: either way the "Checking for new messages"
+      // service has nothing left to wait for.
+      try {
+        await _wake.invokeMethod('syncDone');
+      } catch (e) {
+        debugPrint('syncDone failed');
+      }
+    }
+  }
 
   Future<void> _catchUp(bool fresh) async {
     if (!state.hasSession) return;
     final now = DateTime.now();
-    final alive = state.conn == ConnState.connected && now.difference(state.lastEventAt) < const Duration(seconds: 60);
-    if (!fresh && !alive && now.difference(_lastReconnect) > const Duration(seconds: 15)) {
-      _lastReconnect = now;
-      try {
-        await state.core.call('reconnect');
-      } catch (e) {
-        debugPrint('wake: reconnect failed');
-        return; // keep Google's notification
+    if (state.conn == ConnState.browserInactive) {
+      // The usual case with kMessage also running on a computer.
+      await state.reclaimSession();
+    } else {
+      // Connected on paper, but a dozing phone's socket may be dead.
+      final alive =
+          state.conn == ConnState.connected && now.difference(state.lastEventAt) < const Duration(seconds: 60);
+      if (!fresh && !alive && now.difference(_lastReconnect) > const Duration(seconds: 5)) {
+        _lastReconnect = now;
+        try {
+          await state.core.call('reconnect');
+        } catch (e) {
+          debugPrint('wake: reconnect failed');
+          return; // keep Google's notification
+        }
       }
     }
-    // Wait for the connection, then for the replay of missed updates.
-    for (var i = 0; i < 40 && state.conn != ConnState.connected; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+    for (var i = 0; i < 200 && state.conn != ConnState.connected; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     if (state.conn != ConnState.connected) return;
+    // Fetch what arrived (notifies), then leave a moment for stragglers.
+    await state.catchUp();
     await Future<void>.delayed(settle);
     await _wake.invokeMethod('drained');
   }
@@ -67,8 +133,8 @@ class AndroidBridge {
     } catch (e) {
       debugPrint('startSync failed');
     }
+    _actions.add(action);
     await onWake();
-    action();
   }
 
   /// The chat of a notification tapped while the app was closed, once.
@@ -76,6 +142,21 @@ class AndroidBridge {
     try {
       final id = await _android.invokeMethod<String>('takeTappedChat');
       return (id == null || id.isEmpty) ? null : id;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /// What another app shared into kMessage (Android's share sheet), once.
+  Future<ShareDraft?> takeShared() async {
+    try {
+      final m = await _android.invokeMapMethod<String, dynamic>('takeShared');
+      if (m == null) return null;
+      final share = ShareDraft(
+        paths: [for (final p in (m['paths'] as List? ?? const [])) p as String],
+        text: m['text'] as String? ?? '',
+      );
+      return share.isEmpty ? null : share;
     } catch (e) {
       return null;
     }

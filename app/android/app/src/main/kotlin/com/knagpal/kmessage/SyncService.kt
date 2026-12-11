@@ -11,15 +11,21 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 
 /**
  * A short foreground service while kMessage catches up after a wake, so the
  * process keeps network access (Doze/standby cut it for background apps).
- * Stops itself after [RUN_MS]; if Android refuses to start it from the
- * background, the wake still runs in the listener's process.
+ * Dart ends it when the catch-up is done ("syncDone", see Engines). As a
+ * fallback it stops itself [RUN_MS] after the latest wake, and at the latest
+ * [MAX_MS] after the first one, however many more notifications arrive. If
+ * Android refuses to start it from the background, the wake still runs in
+ * the listener's process.
  */
 class SyncService : Service() {
     private val handler = Handler(Looper.getMainLooper())
+    private var firstStart = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -40,24 +46,52 @@ class SyncService : Service() {
                 startForeground(ID, n)
             }
         }
-        Engines.wake(this)
+        // Arm the stop before anything that can throw.
+        val now = SystemClock.elapsedRealtime()
+        if (firstStart == 0L) firstStart = now
+        instance = this
         handler.removeCallbacksAndMessages(null)
-        handler.postDelayed({ finish() }, RUN_MS)
+        handler.postDelayed({ finish() }, minOf(RUN_MS, firstStart + MAX_MS - now).coerceAtLeast(0))
+        try {
+            Engines.wake(this)
+        } catch (e: Throwable) {
+            Log.w(TAG, "wake failed", e)
+            finish()
+        }
         return START_NOT_STICKY
     }
 
+    // Android's own limit for short services: API 34 calls the first, 35+ the second.
+    override fun onTimeout(startId: Int) = finish()
+
     override fun onTimeout(startId: Int, fgsType: Int) = finish()
+
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
 
     private fun finish() {
         handler.removeCallbacksAndMessages(null)
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        if (instance === this) instance = null
+        runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
 
     companion object {
         private const val CHANNEL = "sync"
         private const val ID = 7
-        private const val RUN_MS = 45_000L
+        private const val RUN_MS = 30_000L
+        private const val MAX_MS = 90_000L
+        private const val TAG = "kmessage-listener"
+        @Volatile private var instance: SyncService? = null
+
+        /** The catch-up finished (or failed): the notification can go. */
+        fun stop() {
+            val s = instance ?: return
+            Handler(Looper.getMainLooper()).post { s.finish() }
+        }
 
         fun start(c: Context) {
             try {

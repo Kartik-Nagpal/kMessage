@@ -78,6 +78,12 @@ type Core struct {
 	Log   zerolog.Logger
 	Store *SessionStore
 
+	// AutoReclaim takes the active web session back whenever another client
+	// grabs it. Only for single-purpose tools (kcli): two apps that both do
+	// this steal the session from each other every few seconds, and each is
+	// deaf while bumped. The app decides when to reclaim (session_policy.dart).
+	AutoReclaim bool
+
 	mu      sync.Mutex
 	cli     *libgm.Client
 	state   ConnState
@@ -340,7 +346,7 @@ func (c *Core) classifyFatal(err error) {
 }
 
 // reactivate tries to reclaim the active web session (another client — e.g.
-// messages.google.com or the Android build — took it).
+// messages.google.com or the app — took it). Only with AutoReclaim.
 func (c *Core) reactivate() {
 	for _, wait := range []time.Duration{5 * time.Second, 10 * time.Second, 30 * time.Second} {
 		time.Sleep(wait)
@@ -360,7 +366,8 @@ func (c *Core) reactivate() {
 	}
 }
 
-// Reactivate is called by the UI when the window gains focus.
+// Reactivate takes the active web session; the app calls it when its
+// session policy says so (user interaction, a wake-up, a periodic check).
 func (c *Core) Reactivate(ctx context.Context) error {
 	cli, err := c.client()
 	if err != nil {
@@ -447,7 +454,9 @@ func (c *Core) handleAlert(evt *gmproto.UserAlertEvent) {
 		gmproto.AlertType_BROWSER_INACTIVE_FROM_TIMEOUT,
 		gmproto.AlertType_BROWSER_INACTIVE_FROM_INACTIVITY:
 		c.setState(StateBrowserInactive, t.String())
-		go c.reactivate()
+		if c.AutoReclaim {
+			go c.reactivate()
+		}
 	case gmproto.AlertType_BROWSER_ACTIVE:
 		c.setState(StateConnected, "browser active")
 	default:

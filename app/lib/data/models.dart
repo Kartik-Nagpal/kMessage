@@ -1,6 +1,8 @@
 // Mirrors core/model.go. JSON is stored verbatim in the local cache so new
 // Go-side fields don't require a DB migration.
 
+import 'dart:math';
+
 DateTime _ts(Object? v) =>
     v is String ? DateTime.parse(v).toLocal() : DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -100,6 +102,17 @@ class Reaction {
   final List<String> participantIds;
 }
 
+/// A random UUID (v4), the format Google Messages uses for the temporary ID
+/// that ties a sent message to the phone's echo of it.
+String newTmpId() {
+  final r = Random.secure();
+  final b = List<int>.generate(16, (_) => r.nextInt(256));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  final h = [for (final x in b) x.toRadixString(16).padLeft(2, '0')].join();
+  return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+}
+
 class Message {
   Message(this.json);
   final Map<String, dynamic> json;
@@ -110,8 +123,10 @@ class Message {
     required String convId,
     required String text,
     List<Media> media = const [],
+    String replyToId = '',
   }) => Message({
     if (media.isNotEmpty) 'media': [for (final m in media) m.json],
+    if (replyToId.isNotEmpty) 'replyToId': replyToId,
     'id': tmpId,
     'tmpId': tmpId,
     'conversationId': convId,
@@ -134,6 +149,10 @@ class Message {
   String get status => json['status'] as String? ?? 'other';
   String get transport => json['transport'] as String? ?? 'unknown';
   bool get isPending => status == 'sending';
+
+  /// A bubble made here that the phone hasn't echoed yet (still sending, or
+  /// failed). A real message can also be `sending`; this can't be one.
+  bool get isLocal => transport == 'pending';
   bool get isTombstone => status == 'tombstone';
   bool get isDeleted => status == 'deleted';
   bool get isSms => transport == 'sms' || transport == 'mms';
@@ -222,6 +241,35 @@ class ScheduledMessage {
 
 /// A MIME type from a file name's extension (what the attachment tray and a
 /// sending bubble need; the core works out the real one when it uploads).
+/// A file extension for content that came without a name (pasted, dropped
+/// from a browser, inserted by the keyboard).
+String extensionForMime(String mime) => switch (mime.split(';').first.trim().toLowerCase()) {
+      'image/jpeg' || 'image/jpg' => 'jpg',
+      'image/png' => 'png',
+      'image/gif' => 'gif',
+      'image/webp' => 'webp',
+      'image/heic' => 'heic',
+      'image/bmp' => 'bmp',
+      'video/mp4' => 'mp4',
+      'video/quicktime' => 'mov',
+      'video/webm' => 'webm',
+      'video/3gpp' => '3gp',
+      'application/pdf' => 'pdf',
+      'audio/mpeg' => 'mp3',
+      _ => 'bin',
+    };
+
+/// PNG, JPEG, GIF, WebP or BMP, from the first bytes ('' if none of them).
+String sniffImageMime(List<int> b) {
+  bool at(int i, List<int> sig) => b.length >= i + sig.length && [for (var k = 0; k < sig.length; k++) b[i + k]].join(',') == sig.join(',');
+  if (at(0, [0x89, 0x50, 0x4E, 0x47])) return 'image/png';
+  if (at(0, [0xFF, 0xD8, 0xFF])) return 'image/jpeg';
+  if (at(0, [0x47, 0x49, 0x46, 0x38])) return 'image/gif';
+  if (at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) return 'image/webp';
+  if (at(0, [0x42, 0x4D])) return 'image/bmp';
+  return '';
+}
+
 String mimeForName(String name) {
   final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
   return switch (ext) {

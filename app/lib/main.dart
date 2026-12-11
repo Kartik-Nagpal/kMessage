@@ -16,12 +16,14 @@ import 'services/single_instance.dart';
 import 'state/app_state.dart';
 import 'state/settings.dart';
 import 'ui/app_scope.dart';
+import 'ui/chat_details.dart';
 import 'ui/chat_list.dart';
 import 'ui/compose_view.dart';
 import 'ui/conn_banner.dart';
 import 'ui/conversation_view.dart';
 import 'ui/pane_stack.dart';
 import 'ui/pairing_screen.dart';
+import 'ui/share_picker.dart';
 import 'ui/theme.dart';
 
 Future<void> main(List<String> args) async {
@@ -58,6 +60,7 @@ Future<void> main(List<String> args) async {
   if (Platform.isAndroid) {
     // The engine may start with no window (a background wake-up).
     state.focused = WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    state.session.foreground = state.focused;
     AndroidBridge(state).init();
   }
   state.connect();
@@ -105,7 +108,15 @@ class KMessageApp extends StatelessWidget {
       // Font + text size apply to the whole app (KText styles inherit fontFamily).
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(st.fontScale)),
-        child: DefaultTextStyle.merge(style: TextStyle(fontFamily: font), child: child!),
+        // Any pointer activity, on any page, marks this device as the one in
+        // use (it takes Google's active session back if another has it).
+        child: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerDown: (_) => AppScope.read(context).userActivity(),
+          onPointerHover: (_) => AppScope.read(context).userActivity(),
+          onPointerSignal: (_) => AppScope.read(context).userActivity(),
+          child: DefaultTextStyle.merge(style: TextStyle(fontFamily: font), child: child!),
+        ),
       ),
       home: const _Root(),
     );
@@ -124,6 +135,7 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_onKey);
     if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) _askPermissionOnce();
     WidgetsBinding.instance.addPostFrameCallback((_) => _openTappedChat());
   }
@@ -134,6 +146,14 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
   Future<void> _openTappedChat() async {
     final convId = await AndroidBridge.instance?.takeTappedChat();
     if (convId != null && mounted) _openChat(AppScope.read(context), convId);
+    // Shared from another app: ask which chat it goes to.
+    final share = await AndroidBridge.instance?.takeShared();
+    if (share != null && mounted) {
+      final s = AppScope.read(context);
+      s.setPendingShare(share);
+      _navigator.currentState?.popUntil((r) => r.isFirst);
+      unawaited(_navigator.currentState?.push(CupertinoPageRoute<void>(builder: (_) => const SharePicker())));
+    }
   }
 
   static bool _askedPermission = false;
@@ -148,7 +168,14 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_onKey);
     super.dispose();
+  }
+
+  /// Typing counts as using this device (see AppState.userActivity).
+  bool _onKey(KeyEvent e) {
+    if (mounted) AppScope.read(context).userActivity();
+    return false;
   }
 
   @override
@@ -156,6 +183,7 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
     // Desktop reports `resumed`/`inactive` as the window gains/loses focus.
     final s = AppScope.read(context);
     s.focused = state == AppLifecycleState.resumed;
+    s.session.foreground = s.focused;
     if (s.focused) {
       _askPermissionOnce();
       if (Platform.isAndroid) {
@@ -164,6 +192,9 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
         SystemNavigator.setFrameworkHandlesBack(!s.atRoot || Navigator.of(context).canPop());
       }
       s.onFocus();
+      // Back in the app: fetch what arrived, then Google Messages' own
+      // notifications for it can go.
+      if (Platform.isAndroid) unawaited(AndroidBridge.instance?.onWake());
       s.conditions.refresh();
       _openTappedChat();
     }
@@ -222,6 +253,8 @@ class PhoneView extends StatelessWidget {
           final Widget page;
           if (id == 'compose') {
             page = const ComposeView();
+          } else if (id.startsWith('details:')) {
+            page = ChatDetails(convId: id.substring(8), onBack: s.goBack);
           } else if (id.startsWith('chat:')) {
             page = ConversationView(convId: id.substring(5), onBack: s.goBack);
           } else {
@@ -283,7 +316,9 @@ class _SplitView extends StatelessWidget {
               ? const ComposeView()
               : selected == null
                   ? Center(child: Text('Select a conversation', style: KText.secondary(context, size: 15)))
-                  : ConversationView(key: ValueKey(selected), convId: selected),
+                  : s.detailsOpen
+                      ? ChatDetails(key: ValueKey('details:$selected'), convId: selected, onBack: s.closeDetails)
+                      : ConversationView(key: ValueKey(selected), convId: selected),
         ),
       ],
     );

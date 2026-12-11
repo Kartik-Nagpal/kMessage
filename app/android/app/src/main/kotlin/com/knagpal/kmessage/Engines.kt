@@ -26,8 +26,15 @@ object Engines {
     private const val ID = "main"
     private var wakeChannel: MethodChannel? = null
 
+    /** Dart's `kmessage/android` channel, for the few calls made from this side. */
+    var androidChannel: MethodChannel? = null
+        private set
+
     /** A notification's chat, tapped while no activity was alive (see MainActivity). */
     @Volatile var tappedChat: String? = null
+
+    /** Shared into kMessage from another app: {"paths": [...], "text": "..."} (see ShareActivity). */
+    @Volatile var shared: Map<String, Any>? = null
 
     fun get(context: Context): FlutterEngine {
         FlutterEngineCache.getInstance().get(ID)?.let { return it }
@@ -39,6 +46,8 @@ object Engines {
                 when (call.method) {
                     // Dart caught up after a wake: Google's notifications can go.
                     "drained" -> GmListener.dismissPending()
+                    // The catch-up is over, whether it worked or not.
+                    "syncDone" -> SyncService.stop()
                 }
                 result.success(null)
             }
@@ -55,7 +64,8 @@ object Engines {
                 )
             )
         }
-        MethodChannel(messenger, "kmessage/android").setMethodCallHandler { call, result ->
+        androidChannel = MethodChannel(messenger, "kmessage/android")
+        androidChannel!!.setMethodCallHandler { call, result ->
             fun open(intent: Intent) {
                 app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
@@ -75,6 +85,9 @@ object Engines {
                 // A notification action (Reply / Mark as Read): stay online while it runs.
                 "takeTappedChat" -> {
                     result.success(tappedChat); tappedChat = null
+                }
+                "takeShared" -> {
+                    result.success(shared); shared = null
                 }
                 "startSync" -> {
                     SyncService.start(app); result.success(null)

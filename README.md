@@ -84,9 +84,14 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Thread | swipe left | reveal timestamps |
 | Message | double-click, or hover → 🙂 | tapback (❤️ 👍 👎 😂 😮 🤔) |
 | Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Open/Copy Link · Delete for Me |
+| Message marked **Not Delivered** | click / tap it | Try Again · Copy · Delete. It stays (also after a restart) until you pick one; Try Again sends it as a new message |
 | Video in a message | click / tap ▶ | downloads it and plays full screen (Space play/pause · Esc or swipe down closes) |
 | Link in a message | click / tap | opens in your browser (emails open your mail app) |
 | Composer | `+` | attach photos, videos or files: they wait as thumbnails above the text box (scroll sideways, ✕ removes one) and go with Send |
+| Open chat (desktop) | drag files, or a picture from a web page, onto it | "Drop to attach": they join the thumbnails above the text box |
+| Composer | `Ctrl+V` (desktop), or **Paste** in the text menu | copied files or a copied picture (a screenshot, "Copy image") join the thumbnails; text pastes as text |
+| Composer (Android) | pick a picture, GIF or sticker in the keyboard, or a picture in its clipboard | joins the thumbnails |
+| Another Android app | **Share** → kMessage | "Send to…": pick a chat; the files go to its thumbnails and text to its message box. Nothing is sent until you press Send |
 | Chat, compose, Archived (phone layout) | swipe in from the left edge, or right anywhere in a thread except on an RCS bubble (that replies), or Android's back gesture | the page slides away with your finger over the one beneath (let go early to stay) |
 | Chat list (phone layout) | pull down | reveal the search field |
 
@@ -164,8 +169,15 @@ Edit or Delete. The protocol can't schedule, so kMessage sends it itself while r
 connected. Anything more than 10 minutes overdue (kMessage was closed or offline) is never sent
 silently: a banner asks you to **Send Now** or **Discard**.
 
-**Chat menu & rename**: click the name at the top of a conversation for the chat menu (same as
-right-clicking the row). RCS groups get **Rename Group…**.
+**Chat details**: click the name at the top of a conversation. The page (it slides in on the
+phone layout and replaces the chat on desktop; `‹`, back, a swipe to the right or Esc returns) shows who is in the chat with
+their numbers (click a person to open your chat with them), switches for **Hide Alerts** and
+**Pin**, **Rename Group…** (RCS groups), Archive, Block and Delete, and three lists of everything
+shared in the chat: **Photos & Videos**, **Files** and **Links**. Click an item to open it;
+right-click or long-press → **Show in Chat** jumps to its message. The lists are built from the
+messages already downloaded to this device, so for a chat whose history isn't complete yet
+(Settings → Search) they say so and fill in as the download goes. Right-click or long-press the
+name for the quick menu (same as right-clicking the chat's row).
 
 **Block / Spam**: right-click a chat → **Block…** (optionally "Block and Report Spam"); the chat
 moves to **Spam & Blocked**, reached from the top of the Archived view, where right-click or
@@ -176,6 +188,31 @@ swipe offers **Unblock**. From the CLI:
 (new ones go at the end; the order is kept on this device). A chat is unpinned only when Google
 reports it as unpinned. Pinning *from* kMessage is local-only (see Known issues).
 "Unread" and mute state are also local: the protocol can't mark unread and doesn't report mute.
+
+## One active device
+
+Google Messages sends updates to one web client at a time. When kMessage runs on a computer and a
+phone (or messages.google.com is open), whichever took the slot last is live and the other hears
+nothing until it takes it back. If both took it back right away they would steal it from each
+other every few seconds, each missing updates in between (late notifications, a message stuck on
+"Sending…"). So kMessage follows rules (`app/lib/services/session_policy.dart`):
+
+- **The phone app, while it is on screen, keeps the slot.** If something takes it, the phone
+  takes it back 4 seconds later (at once on a tap); the pause lets a computer finish a check.
+- **Phone in the background** never takes the slot by itself. Each Google Messages notification
+  wakes kMessage, which takes the slot for a few seconds, fetches what arrived and notifies
+  (see [Android](#android)).
+- **Computer** takes the slot when you send a message, or click the **Active on another device —
+  tap to use here** banner; just using the window doesn't. After losing the slot it takes it back
+  once, 15 seconds later, which leaves a background phone time for its fetch. If it loses the
+  slot again within 20 seconds of taking it, the phone app is in use: the computer then only
+  checks in every 5 minutes (it takes the slot, fetches and notifies, and keeps the slot if the
+  phone doesn't take it back). So while you are using the phone, the computer shows the banner,
+  its chats and notifications can be up to 5 minutes behind, and opening a chat there shows
+  what it already has.
+- After taking the slot, kMessage reloads the chat list and the open chat and notifies for
+  anything that arrived meanwhile. A scheduled message that comes due takes the slot too.
+- `kcli` still takes the slot back by itself, so running it next to the app makes the two trade it.
 
 ## Windows
 
@@ -226,21 +263,36 @@ adb install -r --user 0 build/app/outputs/flutter-apk/app-debug.apk
 **Signing in**: **Sign in with Google** opens a native WebView screen (`SignInActivity.kt`) that
 presents a plain Chrome user agent, reads the Google cookies from Android's cookie store once
 messages.google.com loads, and wipes them before and after. Then confirm the emoji in Google
-Messages as on desktop. Each device pairs separately; the phone and desktop sessions coexist
-(tested side by side: neither knocks the other off).
+Messages as on desktop. Each device pairs separately, but Google keeps only one web client
+*active* (receiving updates) at a time; see [One active device](#one-active-device).
 
 **Background notifications** (Settings → Background notifications). kMessage has no push
 service of its own, so:
 1. Turn on **Notification access** for kMessage. Android then keeps kMessage's process running,
-   and kMessage starts its connection there (also after a reboot or update), so messages
-   normally arrive live even with the app closed and the phone locked.
-2. If the connection has dropped anyway, each Google Messages message notification wakes
-   kMessage (`GmListener.kt`): a short foreground service reconnects, the server replays what
-   was missed, and kMessage notifies. Google's notification is dismissed only after that
-   catch-up succeeds, so a failed fetch never hides a message. The listener only looks at the
+   and kMessage starts its connection there (also after a reboot or update). While no other
+   device has taken Google's active slot (see [One active device](#one-active-device)), messages
+   arrive live even with the app closed and the phone locked.
+2. Otherwise (kMessage is also running on a computer, or the connection dropped), each Google
+   Messages message notification wakes kMessage (`GmListener.kt`): a short foreground service
+   ("Checking for new messages") runs while kMessage takes the active slot or reconnects,
+   fetches what arrived and notifies. kMessage ends the service as soon as that is done (30 s
+   after the last wake-up at most). Google's notification is dismissed only after the catch-up
+   succeeds, so a failed fetch never hides a message. The listener only looks at the
    notification's package and category, never its content.
 3. Set Google Messages' message notifications to **Silent** (not Off, or the listener can't see
    them), and kMessage's battery use to **Unrestricted**.
+
+Each chat has one notification listing its unread messages in the order they were sent, with the
+newest message's time, even when they reach kMessage out of order (a burst after a catch-up is
+sorted first). It is removed when you open the chat, when the chat is read on another kMessage
+device, and when you read it in Google Messages on the phone (Google Messages taking its own
+notification down makes kMessage refresh). Opening kMessage also runs a catch-up.
+
+Pictures from the keyboard are taken by `ImeContent.kt`, not by Flutter: Flutter reads the whole
+picture on the main thread and passes it to Dart as JSON, which for a 5 MB photo takes longer than
+the 2 seconds a keyboard waits (Samsung's then says "Can't add images…" although the picture
+arrives). The class replaces a private field of Flutter's view; if a Flutter upgrade breaks that,
+it logs `kmessage-ime` and Flutter's own handling stays.
 
 Notifications have inline **Reply** and **Mark as Read**. Replayed messages newer than the last
 one seen notify once each, even across restarts. Data lives in the app's private storage.
@@ -275,7 +327,7 @@ Releases are GitHub Releases with two downloads:
    number that didn't go up, or a debug-signed APK. It then builds the APK (verifying its
    signature) and the Linux tarball, and publishes both with the commits since the previous tag
    as notes. Run it on an x86_64 Linux machine.
-   `./release.sh --dry-run` builds and verifies only.
+   `./release.sh --dry-run` builds and verifies only. `./release.sh --prerelease` publishes an alpha or beta (version like `0.2.0-alpha.1+5`) as a GitHub pre-release, so "Latest" stays on the last full release.
 
 **Signing key**: `app/android/key.properties` (gitignored) points at the keystore, which lives
 outside the repo (`~/.local/share/kmessage-signing/`, with a copy of `key.properties`). Without

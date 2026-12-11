@@ -142,7 +142,7 @@ void main() {
     s.lastEventAt = DateTime.now().subtract(const Duration(minutes: 10)); // socket long silent
     final b = AndroidBridge(s, wake: wake, android: android, settle: Duration.zero);
     await b.runAction(() => s.markRead('c'));
-    expect(native, ['startSync', 'drained']);
+    expect(native, ['startSync', 'drained', 'syncDone']);
     final order = [for (final (n, _) in core.calls) n];
     expect(order.indexOf('reconnect'), lessThan(order.indexOf('markRead')));
     s.dispose();

@@ -46,6 +46,20 @@ class GmListener : NotificationListenerService() {
         }
     }
 
+    /**
+     * Google Messages took its own notification down: the chat was read on
+     * the phone. Let kMessage refresh, so its notification for that chat
+     * goes too. (Not when we dismissed it, or the user swiped it away.)
+     */
+    override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap?, reason: Int) {
+        if (sbn.packageName != GM || sbn.isOngoing) return
+        synchronized(pending) { pending.remove(sbn.key) }
+        if (reason != REASON_APP_CANCEL && reason != REASON_APP_CANCEL_ALL) return
+        if (sbn.notification.category != Notification.CATEGORY_MESSAGE || !paired()) return
+        Log.d(TAG, "google messages cleared a notification: refreshing")
+        runCatching { Engines.wake(this) }
+    }
+
     companion object {
         const val GM = "com.google.android.apps.messaging"
         private const val TAG = "kmessage-listener"

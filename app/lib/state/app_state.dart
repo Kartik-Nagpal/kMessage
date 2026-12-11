@@ -12,6 +12,7 @@ import '../services/avatars.dart';
 import '../services/backfill.dart';
 import '../services/device_conditions.dart';
 import '../services/notifications.dart';
+import '../services/session_policy.dart';
 import '../services/video_frame.dart';
 import 'settings.dart';
 
@@ -48,7 +49,7 @@ class Thread {
 
   void upsert(Message m) {
     // Replace an optimistic bubble once the phone echoes the real message.
-    if (m.tmpId.isNotEmpty) messages.removeWhere((x) => x.isPending && x.tmpId == m.tmpId);
+    if (m.tmpId.isNotEmpty) messages.removeWhere((x) => x.isLocal && x.tmpId == m.tmpId);
     final i = messages.indexWhere((x) => x.id == m.id);
     if (i >= 0) {
       messages[i] = Message.keepMedia(m, messages[i]);
@@ -91,6 +92,7 @@ class AppState extends ChangeNotifier {
     _localUnread.addAll(_loadList('local_unread'));
     _muted.addAll(_loadList('muted'));
     settings = Settings.fromJson(db.getKv('settings'));
+    _cleanDrafts();
     avatars = AvatarCache(
       core: core,
       db: db,
@@ -278,7 +280,7 @@ class AppState extends ChangeNotifier {
     dismissNotification(id);
     if (_localUnread.remove(id)) _saveList('local_unread', _localUnread);
     final t = _threads[id];
-    final latest = t?.messages.where((m) => !m.isPending).firstOrNull;
+    final latest = t?.messages.where((m) => !m.isLocal).firstOrNull;
     final msgId = latest?.id ?? c.lastMessageId;
     if (msgId.isNotEmpty) {
       core.call('markRead', {'convId': id, 'msgId': msgId}).catchError((Object e) {
@@ -371,7 +373,7 @@ class AppState extends ChangeNotifier {
   /// even for an SMS message inside an RCS chat.
   bool canReply(Message m) {
     final c = _convs[m.conversationId];
-    return c != null && c.isRcs && !m.isSms && !m.isPending && !m.isDeleted && !m.isTombstone;
+    return c != null && c.isRcs && !m.isSms && !m.isLocal && !m.isPending && !m.isDeleted && !m.isTombstone;
   }
 
   void setReplyTo(String convId, Message? m) {
@@ -440,42 +442,82 @@ class AppState extends ChangeNotifier {
   /// right away and is replaced when the phone echoes the real message.
   Future<bool> sendFile(String convId, String path) => _sendFile(convId, _pendingFile(convId, path));
 
-  Message _pendingFile(String convId, String path) {
+  Message _pendingFile(String convId, String path, {String replyToId = ''}) {
     final t = _threadFor(convId);
-    final localId = 'local-${DateTime.now().microsecondsSinceEpoch}-${t.messages.length}';
-    final m = Message.pending(tmpId: localId, convId: convId, text: '', media: [Media.local(localId, path)]);
+    final tmpId = newTmpId();
+    final m = Message.pending(
+        tmpId: tmpId, convId: convId, text: '', media: [Media.local(tmpId, path)], replyToId: replyToId);
     t.upsert(m);
     notifyListeners();
     return m;
   }
 
-  Future<bool> _sendFile(String convId, Message pending) async {
-    final t = _threadFor(convId);
-    final path = pending.media.single.localPath;
+  Future<bool> _sendFile(String convId, Message pending) => _deliver(pending);
+
+  /// tmpIds of failed sends saved in the outbox table.
+  late final Set<String> _outbox = {for (final m in db.outbox()) m.tmpId};
+
+  /// Hands a "Sending…" bubble to the phone. The bubble already carries the
+  /// tmpId the phone will echo, so the echo replaces it whenever it arrives
+  /// (before or after this call returns). On failure the bubble turns "Not
+  /// Delivered" and is kept (also across restarts) for Try Again.
+  Future<bool> _deliver(Message pending) async {
+    final convId = pending.conversationId;
+    final file = pending.media.firstOrNull?.localPath ?? '';
     try {
-      final res = await core.call('sendFile', {
+      if (!await ensureActive()) throw KcoreException('send', 'kMessage is active on another device');
+      await core.call(file.isEmpty ? 'sendText' : 'sendFile', {
         'convId': convId,
-        'path': path,
-        'replyToId': _replyTo.remove(convId)?.id ?? '',
-      }) as Map<String, dynamic>?;
-      final tmpId = res?['tmpId'] as String? ?? '';
-      final i = t.messages.indexWhere((m) => m.id == pending.id);
-      if (i >= 0) {
-        if (tmpId.isNotEmpty && t.messages.any((m) => !m.isPending && m.tmpId == tmpId)) {
-          t.messages.removeAt(i); // the phone's echo beat the reply
-        } else {
-          t.messages[i] = Message({...pending.json, 'tmpId': tmpId.isEmpty ? pending.tmpId : tmpId});
-        }
-      }
-      notifyListeners();
+        if (file.isEmpty) 'text': pending.text else 'path': file,
+        'replyToId': pending.replyToId,
+        'tmpId': pending.tmpId,
+      });
       return true;
     } on KcoreException catch (e) {
-      final i = t.messages.indexWhere((m) => m.id == pending.id);
-      if (i >= 0) t.messages[i] = Message({...pending.json, 'status': 'failed'});
+      final t = _threadFor(convId);
+      // No bubble left: the echo already replaced it, so it did go out
+      // (the phone answered late).
+      final i = t.messages.indexWhere((m) => m.isLocal && m.tmpId == pending.tmpId);
+      if (i < 0) return true;
+      final failed = Message({...pending.json, 'status': 'failed'});
+      t.messages[i] = failed;
+      _outbox.add(failed.tmpId);
+      db.saveOutbox(failed);
       _error(e);
       notifyListeners();
       return false;
     }
+  }
+
+  /// Try Again on a "Not Delivered" bubble: sends it anew (as a new message
+  /// at the bottom of the chat).
+  Future<bool> resend(Message m) async {
+    if (m.status != 'failed' || !m.fromMe) return false;
+    final t = _threadFor(m.conversationId);
+    var file = m.media.firstOrNull?.localPath ?? '';
+    if (!m.isLocal && m.media.isNotEmpty) {
+      // A failure the phone reported: the file has to come back from it.
+      file = await mediaFile(m.media.first) ?? '';
+    }
+    if (m.media.isNotEmpty && (file.isEmpty || !File(file).existsSync())) {
+      _error('The file is no longer available. Attach it again to resend.');
+      return false;
+    }
+    await discardFailed(m);
+    final next = file.isEmpty
+        ? Message.pending(tmpId: newTmpId(), convId: m.conversationId, text: m.text, replyToId: m.replyToId)
+        : _pendingFile(m.conversationId, file, replyToId: m.replyToId);
+    t.upsert(next);
+    notifyListeners();
+    return _deliver(next);
+  }
+
+  /// Delete on a "Not Delivered" bubble.
+  Future<void> discardFailed(Message m) async {
+    if (!m.isLocal) return deleteMessage(m);
+    _threads[m.conversationId]?.messages.removeWhere((x) => x.isLocal && x.tmpId == m.tmpId);
+    if (_outbox.remove(m.tmpId)) db.deleteOutbox(m.tmpId);
+    notifyListeners();
   }
 
   // Attachments picked in the composer, per chat, waiting for Send.
@@ -493,14 +535,149 @@ class AppState extends ChangeNotifier {
 
   void removeAttachment(String convId, String path) {
     _attachments[convId]?.remove(path);
+    _deleteDraftFile(path);
     notifyListeners();
+  }
+
+  /// Where content that isn't a file yet (pasted, dropped from a browser,
+  /// inserted by the keyboard, shared from another app) waits to be sent.
+  String get draftsDir => p.join(dataDir, 'drafts');
+
+  /// Largest attachment accepted (Google Messages rejects larger uploads).
+  static const maxAttachmentBytes = 100 * 1024 * 1024;
+  var _draftSeq = 0;
+
+  /// Attaches content given as bytes: saved under [draftsDir] (each in its
+  /// own folder, so the name is kept and two "image.png" don't collide),
+  /// then added like a picked file. Returns the path, or null if refused.
+  Future<String?> addAttachmentBytes(String convId, List<int> bytes, {String name = '', String mime = ''}) async {
+    if (bytes.isEmpty) {
+      _error('That item is empty, so there is nothing to attach.');
+      return null;
+    }
+    if (bytes.length > maxAttachmentBytes) {
+      _error('That file is too large to send (over 100 MB).');
+      return null;
+    }
+    if (mime.isEmpty) mime = sniffImageMime(bytes);
+    name = name.split(RegExp(r'[/\\]')).last.trim();
+    if (name.isEmpty) name = mime.startsWith('image/') ? 'Pasted image' : 'Attachment';
+    if (!name.contains('.') && mime.isNotEmpty) name = '$name.${extensionForMime(mime)}';
+    try {
+      final dir = Directory(p.join(draftsDir, '${DateTime.now().microsecondsSinceEpoch}-${_draftSeq++}'));
+      // Synchronous on purpose: these are pictures of a few MB, and the
+      // tray should show the item in the same frame as the paste.
+      dir.createSync(recursive: true);
+      final f = File(p.join(dir.path, name))..writeAsBytesSync(bytes, flush: true);
+      addAttachments(convId, [f.path]);
+      return f.path;
+    } on FileSystemException catch (e) {
+      _error('Couldn’t save the attachment: ${e.message}');
+      return null;
+    }
+  }
+
+  /// Attaches files by path, skipping (with a message) what can't be sent.
+  void addAttachmentFiles(String convId, Iterable<String> paths) {
+    final ok = <String>[];
+    for (final path in paths) {
+      final f = File(path);
+      if (FileSystemEntity.isDirectorySync(path)) {
+        _error('Folders can’t be attached.');
+      } else if (!f.existsSync()) {
+        _error('Couldn’t read ${p.basename(path)}.');
+      } else if (f.lengthSync() == 0) {
+        _error('${p.basename(path)} is empty.');
+      } else if (f.lengthSync() > maxAttachmentBytes) {
+        _error('${p.basename(path)} is too large to send (over 100 MB).');
+      } else {
+        ok.add(path);
+      }
+    }
+    if (ok.isNotEmpty) addAttachments(convId, ok);
+  }
+
+  /// Attaches an image dragged from a web page (the drop carries its URL).
+  Future<void> addAttachmentUrl(String convId, Uri url, {HttpClient? client}) async {
+    final http = client ?? HttpClient();
+    try {
+      final res = await (await http.getUrl(url)).close().timeout(const Duration(seconds: 20));
+      final type = res.headers.contentType?.mimeType ?? '';
+      if (res.statusCode != 200 || !(type.startsWith('image/') || type.startsWith('video/'))) {
+        await res.drain<void>();
+        _error('That link isn’t a picture or video, so it wasn’t attached.');
+        return;
+      }
+      final bytes = <int>[];
+      await for (final chunk in res.timeout(const Duration(seconds: 30))) {
+        bytes.addAll(chunk);
+        if (bytes.length > maxAttachmentBytes) break;
+      }
+      final last = url.pathSegments.isEmpty ? '' : url.pathSegments.last;
+      await addAttachmentBytes(convId, bytes, name: last.contains('.') ? last : '', mime: type);
+    } on Exception catch (e) {
+      _error('Couldn’t fetch the dropped picture ($e).');
+    } finally {
+      if (client == null) http.close();
+    }
+  }
+
+  void _deleteDraftFile(String path) {
+    if (!p.isWithin(draftsDir, path)) return;
+    // Still needed by a bubble that is sending or awaiting Try Again.
+    final inUse = _threads.values.any((t) => t.messages.any((m) => m.isLocal && m.media.any((x) => x.localPath == path)));
+    if (inUse) return;
+    try {
+      File(path).parent.deleteSync(recursive: true);
+    } on FileSystemException catch (_) {}
+  }
+
+  /// Startup: drafts left by earlier runs go, except files a failed send
+  /// still needs for Try Again.
+  void _cleanDrafts() {
+    final keep = {
+      for (final m in db.outbox())
+        for (final x in m.media) x.localPath
+    };
+    final dir = Directory(draftsDir);
+    if (!dir.existsSync()) return;
+    for (final d in dir.listSync()) {
+      if (keep.any((k) => p.isWithin(d.path, k))) continue;
+      try {
+        d.deleteSync(recursive: true);
+      } on FileSystemException catch (_) {}
+    }
+  }
+
+  /// Text and files handed over by another app (Android's share sheet),
+  /// waiting for the user to pick a chat.
+  ShareDraft? pendingShare;
+
+  void setPendingShare(ShareDraft? share) {
+    pendingShare = (share == null || share.isEmpty) ? null : share;
+    notifyListeners();
+  }
+
+  /// Puts the shared content into [convId]'s composer and opens the chat.
+  Future<void> shareTo(String convId) async {
+    final share = pendingShare;
+    pendingShare = null;
+    if (share != null) {
+      addAttachmentFiles(convId, share.paths);
+      if (share.text.isNotEmpty) _composerPrefill[convId] = share.text;
+    }
+    await select(convId);
   }
 
   /// The composer's Send: the attachments (in order), then the text. Every
   /// bubble shows at once; files upload one at a time so they arrive in order.
   Future<void> sendDraft(String convId, String text) async {
     final files = _attachments.remove(convId) ?? const <String>[];
-    final pending = [for (final f in files) _pendingFile(convId, f)];
+    // A reply quotes with the first thing sent.
+    final reply = files.isEmpty ? '' : (_replyTo.remove(convId)?.id ?? '');
+    final pending = [
+      for (final (i, f) in files.indexed) _pendingFile(convId, f, replyToId: i == 0 ? reply : '')
+    ];
     if (pending.isEmpty) {
       await sendText(convId, text);
       return;
@@ -646,13 +823,33 @@ class AppState extends ChangeNotifier {
         if (folder != SidebarFolder.inbox) 'list:archive',
         if (folder == SidebarFolder.spam) 'list:spam',
         if (selectedId != null) 'chat:$selectedId',
+        if (detailsOpen) 'details:$selectedId',
         if (composing) 'compose',
       ];
 
-  /// One step back on the phone layout: compose → chat → folder → inbox.
+  /// The open chat's details page (people, settings, photos, files, links)
+  /// is showing: over the chat on a phone, in its place on desktop.
+  bool get detailsOpen => selectedId != null && _detailsId == selectedId && !composing;
+  String? _detailsId;
+
+  void openDetails(String convId) {
+    if (selectedId != convId) return;
+    _detailsId = convId;
+    notifyListeners();
+  }
+
+  void closeDetails() {
+    if (_detailsId == null) return;
+    _detailsId = null;
+    notifyListeners();
+  }
+
+  /// One step back on the phone layout: compose → details → chat → folder → inbox.
   void goBack() {
     if (composing) {
       setComposing(false);
+    } else if (detailsOpen) {
+      closeDetails();
     } else if (selectedId != null) {
       selectedId = null;
       notifyListeners();
@@ -775,6 +972,7 @@ class AppState extends ChangeNotifier {
       final res = await core.call('listConversations', {'count': 150}) as List?;
       final convs = [for (final c in res ?? const []) Conversation(c as Map<String, dynamic>)];
       for (final c in convs) {
+        _dismissIfRead(c, wasUnread: _convs[c.id]?.unread ?? false);
         _convs[c.id] = c;
       }
       db.upsertConversations(convs);
@@ -807,22 +1005,100 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Called when the window regains focus: take back the active web session
-  /// if another client (messages.google.com, the phone build) grabbed it.
+  /// Called when the window regains focus (or the phone app comes back).
   Future<void> onFocus() async {
+    session.foreground = true;
     // Back to a window or screen showing a chat: its notification is seen.
     final open = selectedId;
-    if (open != null) {
-      dismissNotification(open);
-      _markRead(open);
+    if (open != null) dismissNotification(open);
+    // Coming back to the phone app takes the active session back; a desktop
+    // leaves it with the phone until something is sent (session_policy.dart).
+    session.touch();
+    if (open == null || !hasSession) return;
+    if (session.desktop ? conn == ConnState.browserInactive : !await ensureActive()) return;
+    // Statuses and messages missed while away (a dozing phone, a bumped
+    // session) show up without leaving and re-entering the chat.
+    final t = _threads[open];
+    if (t != null && selectedId == open) await _fetchLatest(t);
+    _markRead(open);
+  }
+
+  // ------------------------------------------------------------------ session
+
+  /// Decides when this device takes Google's one active web session.
+  late final SessionPolicy session = SessionPolicy(desktop: !Platform.isAndroid, reclaim: reclaimSession);
+
+  /// The user did something (pointer, key): this device should be the live one.
+  void userActivity() => session.touch();
+
+  /// Takes the active session. Errors only log: the banner already says
+  /// we're inactive, and the next interaction tries again.
+  /// One request at a time: every pointer move over a bumped window asks.
+  Future<void> reclaimSession() => _reclaiming ??= _reclaim().whenComplete(() => _reclaiming = null);
+  Future<void>? _reclaiming;
+
+  Future<void> _reclaim() async {
+    if (conn != ConnState.browserInactive) return;
+    session.noteReclaim();
+    try {
+      await core.call('reactivate');
+    } on KcoreException catch (e) {
+      debugPrint('reclaim failed: $e');
     }
-    if (conn == ConnState.browserInactive) {
+  }
+
+  /// Before anything that needs the phone (send, open a chat): if another
+  /// device holds the session, take it and wait until we're live.
+  Future<bool> ensureActive({Duration timeout = const Duration(seconds: 8)}) async {
+    if (conn != ConnState.browserInactive) return true;
+    await reclaimSession();
+    final until = DateTime.now().add(timeout);
+    while (conn == ConnState.browserInactive && DateTime.now().isBefore(until)) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    return conn != ConnState.browserInactive;
+  }
+
+  Future<void>? _catchingUp;
+
+  /// After a gap (the session was elsewhere, a wake-up): reload the chat
+  /// list and the open chat, and notify for messages that arrived meanwhile.
+  /// The server replays some of what was missed, but not reliably.
+  Future<void> catchUp() => _catchingUp ??= _catchUp().whenComplete(() => _catchingUp = null);
+
+  Future<void> _catchUp() async {
+    if (!hasSession || conn != ConnState.connected) return;
+    final mark = _notifyMark;
+    await refreshConversations();
+    final open = selectedId;
+    final missed = <Message>[];
+    final behind = [
+      for (final c in _convs.values)
+        if (c.unread && c.lastMessageAt.isAfter(mark) && !c.archived && !c.blocked) c
+    ]..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
+    for (final c in behind.take(8)) {
+      if (c.id == open) continue; // fetched below
       try {
-        await core.call('reactivate');
+        final page = await core.call('fetchMessages', {'convId': c.id, 'count': 10}) as Map<String, dynamic>;
+        missed.addAll([for (final m in (page['messages'] as List? ?? const [])) Message(m as Map<String, dynamic>)]);
       } on KcoreException catch (e) {
-        _error(e);
+        debugPrint('catch-up fetch failed: $e');
       }
     }
+    final t = open == null ? null : _threads[open];
+    if (t != null) {
+      await _fetchLatest(t);
+      missed.addAll(t.messages.take(10));
+      if (focused) _markRead(t.convId);
+    }
+    // Oldest first, so each is newer than the mark the one before it left.
+    missed.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    for (final m in missed) {
+      if (!m.timestamp.isAfter(mark) || m.isLocal) continue;
+      _onMessage(m);
+      _maybeNotify(m, old: true);
+    }
+    notifyListeners();
   }
 
   // ------------------------------------------------------------------ threads
@@ -830,18 +1106,29 @@ class AppState extends ChangeNotifier {
   Future<void> select(String convId) async {
     selectedId = convId;
     composing = false;
+    _detailsId = null;
     dismissNotification(convId);
     if (_localUnread.remove(convId)) _saveList('local_unread', _localUnread);
     final draft = _replyTo[convId];
     if (draft != null && !canReply(draft)) _replyTo.remove(convId);
     final t = _threadFor(convId);
     notifyListeners();
+    // A desktop without the session shows what it has; the next check (or
+    // sending) brings the chat up to date.
+    if (session.desktop ? conn == ConnState.browserInactive : !await ensureActive()) return;
     await _fetchLatest(t);
     _markRead(convId);
+    // Anything notified while it was opening (a cold start from a tap).
+    if (selectedId == convId && focused) {
+      _notifiedAt.remove(convId);
+      dismissNotification(convId);
+    }
   }
 
   Thread _threadFor(String convId) => _threads.putIfAbsent(convId, () {
-        return Thread(convId)..addAll(db.messages(convId)); // instant from cache
+        return Thread(convId)
+          ..addAll(db.messages(convId)) // instant from cache
+          ..addAll(db.outbox(convId)); // sends that failed, awaiting Try Again
       });
 
   /// Message to scroll to and flash in the open conversation (from search).
@@ -855,7 +1142,7 @@ class AppState extends ChangeNotifier {
     if (!t.messages.any((m) => m.id == msgId)) {
       final us = ts.microsecondsSinceEpoch;
       t.addAll([...db.messagesSince(convId, us), ...db.messagesBefore(convId, us, limit: 30)]);
-      final oldest = t.messages.lastWhere((m) => !m.isPending, orElse: () => t.messages.last);
+      final oldest = t.messages.lastWhere((m) => !m.isLocal, orElse: () => t.messages.last);
       t.cursor = {'lastItemId': oldest.id, 'lastItemTimestamp': oldest.timestamp.microsecondsSinceEpoch};
       t.reachedStart = false;
     }
@@ -958,7 +1245,8 @@ class AppState extends ChangeNotifier {
       if (m.sendAt.isBefore(startedAt) || t.difference(m.sendAt) > scheduleGrace) {
         _overdue.add(m.id);
         changed = true;
-      } else if (conn == ConnState.connected) {
+      } else if (conn == ConnState.connected || (conn == ConnState.browserInactive && await ensureActive())) {
+        // A due message takes the session even from a passive desktop.
         await sendScheduledNow(m.id);
       }
     }
@@ -1115,7 +1403,7 @@ class AppState extends ChangeNotifier {
     if (t == null || t.loadingMore || t.reachedStart) return;
     // Fully downloaded chats page from the local cache (no phone round trip).
     if ((db.backfillRow(convId)?.done ?? false) && t.messages.isNotEmpty) {
-      final oldest = t.messages.lastWhere((m) => !m.isPending, orElse: () => t.messages.last);
+      final oldest = t.messages.lastWhere((m) => !m.isLocal, orElse: () => t.messages.last);
       final older = db.messagesBefore(convId, oldest.timestamp.microsecondsSinceEpoch, limit: 100);
       if (older.isNotEmpty) {
         t.addAll(older);
@@ -1128,7 +1416,7 @@ class AppState extends ChangeNotifier {
     }
     if (t.cursor == null && t.messages.isNotEmpty) {
       // No cursor yet (only cache loaded): build one from the oldest message.
-      final oldest = t.messages.lastWhere((m) => !m.isPending, orElse: () => t.messages.last);
+      final oldest = t.messages.lastWhere((m) => !m.isLocal, orElse: () => t.messages.last);
       t.cursor = {'lastItemId': oldest.id, 'lastItemTimestamp': oldest.timestamp.microsecondsSinceEpoch};
     }
     t.loadingMore = true;
@@ -1161,7 +1449,7 @@ class AppState extends ChangeNotifier {
     final c = _convs[convId];
     final t = _threads[convId];
     if (c == null || t == null || t.messages.isEmpty) return;
-    final latest = t.messages.firstWhere((m) => !m.isPending, orElse: () => t.messages.first);
+    final latest = t.messages.firstWhere((m) => !m.isLocal, orElse: () => t.messages.first);
     if (!c.unread) return;
     core.call('markRead', {'convId': convId, 'msgId': latest.id}).catchError((Object e) {
       _error(e);
@@ -1176,26 +1464,11 @@ class AppState extends ChangeNotifier {
     text = text.trim();
     if (text.isEmpty) return false;
     final t = _threads.putIfAbsent(convId, () => Thread(convId));
-    // Temporary local id until kcore returns the real tmpId.
-    final localId = 'local-${DateTime.now().microsecondsSinceEpoch}';
-    t.upsert(Message.pending(tmpId: localId, convId: convId, text: text));
+    final pending = Message.pending(
+        tmpId: newTmpId(), convId: convId, text: text, replyToId: _replyTo.remove(convId)?.id ?? '');
+    t.upsert(pending);
     notifyListeners();
-    try {
-      final reply = _replyTo.remove(convId);
-      final res = await core.call('sendText', {'convId': convId, 'text': text, 'replyToId': reply?.id ?? ''})
-          as Map<String, dynamic>;
-      final tmpId = res['tmpId'] as String;
-      final i = t.messages.indexWhere((m) => m.id == localId);
-      if (i >= 0) t.messages[i] = Message.pending(tmpId: tmpId, convId: convId, text: text);
-      notifyListeners();
-      return true;
-    } on KcoreException catch (e) {
-      final i = t.messages.indexWhere((m) => m.id == localId);
-      if (i >= 0) t.messages[i] = Message({...t.messages[i].json, 'status': 'failed'});
-      _error(e);
-      notifyListeners();
-      return false;
-    }
+    return _deliver(pending);
   }
 
   void setTyping(String convId, bool typing) {
@@ -1215,6 +1488,14 @@ class AppState extends ChangeNotifier {
       case 'state':
         final was = conn;
         conn = ConnState.parse(e['state'] as String?);
+        if (conn == ConnState.browserInactive) {
+          // Plain BROWSER_INACTIVE: another client took the session. The
+          // _FROM_TIMEOUT / _FROM_INACTIVITY forms: Google retired ours.
+          if (was != conn) session.onBumped(byOther: e['detail'] == 'BROWSER_INACTIVE');
+        } else {
+          session.onActive();
+          if (was == ConnState.browserInactive && conn == ConnState.connected) unawaited(catchUp());
+        }
         // Reconnects (e.g. after the phone was offline) resume the backfill.
         if (was != ConnState.connected && conn == ConnState.connected) {
           if (_convs.isNotEmpty) _maybeStartBackfill();
@@ -1228,7 +1509,7 @@ class AppState extends ChangeNotifier {
       case 'conversation':
         final c = Conversation(e['conversation'] as Map<String, dynamic>);
         // Read on the phone or another device: drop our notification too.
-        if ((_convs[c.id]?.unread ?? false) && !c.unread) dismissNotification(c.id);
+        _dismissIfRead(c, wasUnread: _convs[c.id]?.unread ?? false);
         _convs[c.id] = c;
         // A chat we were asked to mark read before we knew it.
         if (_deferredReads.contains(c.id) && conn == ConnState.connected && !(_deferredTimer?.isActive ?? false)) {
@@ -1261,13 +1542,15 @@ class AppState extends ChangeNotifier {
 
   void _onMessage(Message m) {
     db.upsertMessages([m]);
+    // A send we gave up on (timed out) went through after all.
+    if (m.tmpId.isNotEmpty && _outbox.remove(m.tmpId)) db.deleteOutbox(m.tmpId);
     final t = _threads[m.conversationId];
     if (t != null) {
       if (m.tmpId.isEmpty && m.fromMe) {
         // Fallback echo match if the phone didn't carry the tmpId through:
         // the oldest sending bubble of the same kind.
         final i = t.messages.lastIndexWhere(
-          (x) => x.isPending && (m.media.isNotEmpty ? x.media.isNotEmpty : x.media.isEmpty && x.text == m.text),
+          (x) => x.isLocal && x.isPending && (m.media.isNotEmpty ? x.media.isNotEmpty : x.media.isEmpty && x.text == m.text),
         );
         if (i >= 0) t.messages.removeAt(i);
       }
@@ -1297,8 +1580,7 @@ class AppState extends ChangeNotifier {
 
   /// Shows a notification (replaceable in tests).
   @visibleForTesting
-  Future<void> Function({required String convId, required String title, required String body, required bool sound})
-      notify = Notifier.instance.show;
+  Future<void> Function(ChatNotice n) notify = Notifier.instance.show;
 
   /// Removes a chat's notification (replaceable in tests).
   @visibleForTesting
@@ -1316,34 +1598,100 @@ class AppState extends ChangeNotifier {
     return now;
   }
 
+  /// How long replayed messages are gathered before notifying, so a burst
+  /// (after a reconnect or taking the session back) goes out in the order
+  /// the messages were sent.
+  static const replayWindow = Duration(milliseconds: 400);
+  final List<Message> _replayed = [];
+  Timer? _replayTimer;
+
   void _maybeNotify(Message m, {bool old = false}) {
     if (m.fromMe || m.status != 'received') return;
-    final unseen = m.timestamp.isAfter(_notifyMark);
-    if (unseen) {
-      _notifyMark = m.timestamp.toUtc();
-      db.setKv('notify_mark', _notifyMark.toIso8601String());
+    if (old) {
+      _replayed.add(m);
+      _replayTimer ??= Timer(replayWindow, _flushReplayed);
+      return;
     }
-    // Not new: replayed history, or a live update to an older message (e.g. a
-    // full-size picture the phone uploaded on request). A just-arrived message
-    // that raced an even newer one still notifies.
-    if (!unseen && (old || DateTime.now().difference(m.timestamp) > const Duration(minutes: 2))) return;
+    final unseen = m.timestamp.isAfter(_notifyMark);
+    if (unseen) _setNotifyMark(m.timestamp);
+    // Not new: a live update to an older message (e.g. a full-size picture
+    // the phone uploaded on request). A just-arrived message that raced an
+    // even newer one still notifies.
+    if (!unseen && DateTime.now().difference(m.timestamp) > const Duration(minutes: 2)) return;
+    _notifyFor(m);
+  }
+
+  /// Replayed messages newer than the mark arrived while we weren't
+  /// listening and still deserve a notification. Each is judged against the
+  /// mark as it was before the burst (the server may replay newest first),
+  /// and they go out oldest first.
+  void _flushReplayed() {
+    _replayTimer = null;
+    final mark = _notifyMark;
+    final batch = List.of(_replayed)..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    _replayed.clear();
+    for (final m in batch) {
+      if (!m.timestamp.isAfter(mark)) continue;
+      if (m.timestamp.isAfter(_notifyMark)) _setNotifyMark(m.timestamp);
+      _notifyFor(m);
+    }
+  }
+
+  void _setNotifyMark(DateTime t) {
+    _notifyMark = t.toUtc();
+    db.setKv('notify_mark', _notifyMark.toIso8601String());
+  }
+
+  /// Newest notified message per chat (this run), to clear the notification
+  /// once the chat is reported read.
+  final Map<String, DateTime> _notifiedAt = {};
+
+  void _notifyFor(Message m) {
     if (!settings.notifications || m.isTombstone || m.isDeleted) return;
     if (!_notified.add(m.id)) return; // once per message
     if (_muted.contains(m.conversationId)) return;
     if (focused && selectedId == m.conversationId && !settings.notifyWhenFocused) return;
     final c = _convs[m.conversationId];
     final sender = m.senderName.isNotEmpty ? m.senderName : (c?.participantName(m.senderId) ?? '');
-    final title = c == null
-        ? (sender.isNotEmpty ? sender : 'New message')
-        : (c.isGroup && sender.isNotEmpty ? '$sender · ${c.name}' : c.name);
     final body = !settings.notificationPreview
         ? 'New message'
         : (m.text.isNotEmpty ? m.text : (m.media.isNotEmpty ? m.mediaLabel : 'New message'));
-    notify(convId: m.conversationId, title: title, body: body, sound: settings.notificationSound);
+    final last = _notifiedAt[m.conversationId];
+    if (last == null || m.timestamp.isAfter(last)) _notifiedAt[m.conversationId] = m.timestamp;
+    notify(ChatNotice(
+      convId: m.conversationId,
+      messageId: m.id,
+      chatName: c?.name ?? (sender.isNotEmpty ? sender : 'New message'),
+      sender: sender,
+      isGroup: c?.isGroup ?? false,
+      body: body,
+      at: m.timestamp,
+      sound: settings.notificationSound,
+    ));
+  }
+
+  /// A chat reported read (here, on the phone, on another device): its
+  /// notification goes, unless a newer message was notified since.
+  void _dismissIfRead(Conversation c, {bool wasUnread = false}) {
+    if (c.unread) return;
+    final last = _notifiedAt[c.id];
+    // Notified this run: only a report that covers that message counts.
+    // Otherwise (a notification left by an earlier run): unread → read.
+    if (last == null ? wasUnread : !c.lastMessageAt.isBefore(last)) {
+      _notifiedAt.remove(c.id);
+      dismissNotification(c.id);
+    }
   }
 
   void _error(Object e) {
-    lastError = e is KcoreException ? e.message : e.toString();
+    var text = e is KcoreException ? e.message : e.toString();
+    // Go's wording for a request the phone never answered.
+    if (text.contains('context deadline exceeded')) {
+      text = conn == ConnState.browserInactive
+          ? 'kMessage is active on another device, so that didn’t go through.'
+          : 'The phone didn’t answer in time. Check that it’s online and try again.';
+    }
+    lastError = text;
     debugPrint('kmessage error: $e');
     notifyListeners();
   }
@@ -1371,8 +1719,18 @@ class AppState extends ChangeNotifier {
     _deferredTimer?.cancel();
     _highlightTimer?.cancel();
     _schedTimer?.cancel();
+    _replayTimer?.cancel();
+    session.dispose();
     super.dispose();
   }
+}
+
+/// Content shared into kMessage from another app.
+class ShareDraft {
+  const ShareDraft({this.paths = const [], this.text = ''});
+  final List<String> paths;
+  final String text;
+  bool get isEmpty => paths.isEmpty && text.trim().isEmpty;
 }
 
 class SearchResults {
