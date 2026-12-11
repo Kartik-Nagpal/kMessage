@@ -1032,7 +1032,11 @@ class AppState extends ChangeNotifier {
 
   /// Takes the active session. Errors only log: the banner already says
   /// we're inactive, and the next interaction tries again.
-  Future<void> reclaimSession() async {
+  /// One request at a time: every pointer move over a bumped window asks.
+  Future<void> reclaimSession() => _reclaiming ??= _reclaim().whenComplete(() => _reclaiming = null);
+  Future<void>? _reclaiming;
+
+  Future<void> _reclaim() async {
     if (conn != ConnState.browserInactive) return;
     try {
       await core.call('reactivate');

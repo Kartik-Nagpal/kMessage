@@ -31,6 +31,22 @@ void main() {
     });
   });
 
+  test('desktop: a reclaim that doesn\'t take (offline) is retried every 5 minutes', () {
+    run(true, (a, p, reclaims) {
+      p.onBumped(byOther: true);
+      a.elapse(SessionPolicy.reclaimDelay);
+      expect(reclaims(), 1);
+      // No onActive: still bumped.
+      a.elapse(SessionPolicy.passiveCheck);
+      expect(reclaims(), 2);
+      a.elapse(SessionPolicy.passiveCheck);
+      expect(reclaims(), 3);
+      p.onActive();
+      a.elapse(const Duration(hours: 1));
+      expect(reclaims(), 3);
+    });
+  });
+
   test('a touch while bumped reclaims at once and cancels the timer', () {
     run(true, (a, p, reclaims) {
       p.onBumped(byOther: true);

@@ -85,11 +85,15 @@ class SessionPolicy {
     final last = _lastAutoReclaim;
     final contended = last != null && now.difference(last) < contendWindow;
     _passive = !attended && contended;
-    _timer = Timer(_passive ? passiveCheck : reclaimDelay, () {
-      _timer = null;
-      _lastAutoReclaim = _now();
-      unawaited(reclaim());
-    });
+    _timer = Timer(_passive ? passiveCheck : reclaimDelay, _autoReclaim);
+  }
+
+  void _autoReclaim() {
+    _lastAutoReclaim = _now();
+    unawaited(reclaim());
+    // If that fails (offline, say) nothing reports back: try again at the
+    // slow pace. Becoming active cancels this.
+    _timer = Timer(passiveCheck, _autoReclaim);
   }
 
   /// The session is active again (or the connection changed state).

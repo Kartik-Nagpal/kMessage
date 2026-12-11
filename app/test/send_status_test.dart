@@ -200,6 +200,18 @@ void main() {
     s.dispose();
   });
 
+  test('pointer moves over a bumped window ask for the session once, not once each', () async {
+    final core = FakeCore();
+    final s = make(core);
+    core.ctrl.add({'kind': 'state', 'state': 'browser_inactive', 'detail': 'BROWSER_INACTIVE'});
+    for (var i = 0; i < 20; i++) {
+      s.userActivity();
+    }
+    await tick();
+    expect(core.calls.where((c) => c.$1 == 'reactivate'), hasLength(1));
+    s.dispose();
+  });
+
   testWidgets('"Not Delivered" offers Try Again and Delete', (t) async {
     final core = FakeCore();
     final s = make(core);
