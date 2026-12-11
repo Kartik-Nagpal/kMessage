@@ -1094,17 +1094,40 @@ class _ComposerState extends State<_Composer> {
   final _capitalizer = SentenceCapitalizer();
   final _focus = FocusNode();
   Timer? _typingTimer;
+  Timer? _draftTimer;
   bool _typingSent = false;
+  AppState? _state; // kept for dispose, where the tree can't be searched
 
   @override
   void initState() {
     super.initState();
-    _ctrl.addListener(_onChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_state != null) return;
+    final s = _state = AppScope.read(context);
+    // The chat's unsent text comes back. Set before listening, so restoring
+    // it doesn't tell the other side we are typing.
+    final draft = s.draftText(widget.convId);
+    if (draft.isNotEmpty) {
+      _ctrl.text = draft;
+      _ctrl.selection = TextSelection.collapsed(offset: draft.length);
+    }
+    _ctrl.addListener(_onChanged);
+  }
+
+  void _saveDraft({bool notify = true}) {
+    _draftTimer?.cancel();
+    _state?.setDraftText(widget.convId, _ctrl.text, notify: notify);
   }
 
   void _onChanged() {
     setState(() {}); // toggles send button
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 500), _saveDraft);
     if (!widget.rcs) return; // typing indicators are RCS-only
     if (_ctrl.text.isEmpty) {
       _stopTyping();
@@ -1197,6 +1220,7 @@ class _ComposerState extends State<_Composer> {
   @override
   void dispose() {
     _typingTimer?.cancel();
+    _saveDraft(notify: false);
     _ctrl.dispose();
     _focus.dispose();
     super.dispose();
@@ -1207,8 +1231,10 @@ class _ComposerState extends State<_Composer> {
     final s = AppScope.of(context);
     final prefill = s.takeComposerPrefill(widget.convId);
     if (prefill != null) {
-      _ctrl.text = prefill;
-      _ctrl.selection = TextSelection.collapsed(offset: prefill.length);
+      // Added after what is already typed (a draft), never over it.
+      final text = _ctrl.text.trim().isEmpty ? prefill : '${_ctrl.text.trimRight()}\n$prefill';
+      _ctrl.text = text;
+      _ctrl.selection = TextSelection.collapsed(offset: text.length);
     }
     final reply = s.replyTo(widget.convId);
     final accent = widget.rcs ? KColors.rcsBlue : KColors.smsGreen;

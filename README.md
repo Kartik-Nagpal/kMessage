@@ -91,6 +91,7 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Open chat (desktop) | drag files, or a picture from a web page, onto it | "Drop to attach": they join the thumbnails above the text box |
 | Composer | `Ctrl+V` (desktop), or **Paste** in the text menu | copied files or a copied picture (a screenshot, "Copy image") join the thumbnails; text pastes as text |
 | Composer (Android) | pick a picture, GIF or sticker in the keyboard, or a picture in its clipboard | joins the thumbnails |
+| Composer | type or attach, then leave the chat or close kMessage | the draft waits in that chat (text and thumbnails, also after a restart) and its row in the list shows **Draft: …** until you send or clear it. Drafts stay on this device |
 | Another Android app | **Share** → kMessage | "Send to…": pick a chat; the files go to its thumbnails and text to its message box. Nothing is sent until you press Send |
 | Chat, compose, Archived (phone layout) | swipe in from the left edge, or right anywhere in a thread except on an RCS bubble (that replies), or Android's back gesture | the page slides away with your finger over the one beneath (let go early to stay) |
 | Chat list (phone layout) | pull down | reveal the search field |

@@ -92,6 +92,7 @@ class AppState extends ChangeNotifier {
     _localUnread.addAll(_loadList('local_unread'));
     _muted.addAll(_loadList('muted'));
     settings = Settings.fromJson(db.getKv('settings'));
+    _loadDrafts();
     _cleanDrafts();
     avatars = AvatarCache(
       core: core,
@@ -530,13 +531,86 @@ class AppState extends ChangeNotifier {
     for (final p in paths) {
       if (!list.contains(p)) list.add(p);
     }
+    _saveDrafts();
     notifyListeners();
   }
 
   void removeAttachment(String convId, String path) {
     _attachments[convId]?.remove(path);
+    if (_attachments[convId]?.isEmpty ?? false) _attachments.remove(convId);
     _deleteDraftFile(path);
+    _saveDrafts();
     notifyListeners();
+  }
+
+  // Text typed in a chat's composer but not sent. With [_attachments] it is
+  // the chat's draft, kept (kv 'drafts') across chat switches and restarts.
+  final Map<String, String> _draftText = {};
+
+  String draftText(String convId) => _draftText[convId] ?? '';
+
+  /// Whether [convId] has unsent text or attachments waiting.
+  bool hasDraft(String convId) => _draftText.containsKey(convId) || _attachments.containsKey(convId);
+
+  /// The chat row's preview for a draft, or null without one.
+  String? draftPreview(String convId) {
+    final text = _draftText[convId]?.trim().replaceAll(RegExp(r'\s+'), ' ') ?? '';
+    if (text.isNotEmpty) return text;
+    final n = _attachments[convId]?.length ?? 0;
+    if (n == 0) return null;
+    return n == 1 ? '1 attachment' : '$n attachments';
+  }
+
+  /// The composer reports its text (a moment after typing stops, and when it
+  /// goes away). [notify] is off while the composer is being disposed.
+  void setDraftText(String convId, String text, {bool notify = true}) {
+    if (text.trim().isEmpty) text = '';
+    if (draftText(convId) == text) return;
+    text.isEmpty ? _draftText.remove(convId) : _draftText[convId] = text;
+    _saveDrafts();
+    if (notify) {
+      notifyListeners();
+    } else {
+      // The chat list still needs to show it, once the tree is unlocked.
+      scheduleMicrotask(() {
+        if (!_disposed) notifyListeners();
+      });
+    }
+  }
+
+  bool _disposed = false;
+
+  void _saveDrafts() {
+    final ids = {..._draftText.keys, ..._attachments.keys};
+    db.setKv(
+        'drafts',
+        jsonEncode({
+          for (final id in ids)
+            id: {
+              'text': ?_draftText[id],
+              if (_attachments[id] case final f? when f.isNotEmpty) 'files': f,
+            }
+        }));
+  }
+
+  void _loadDrafts() {
+    final raw = db.getKv('drafts');
+    if (raw == null) return;
+    try {
+      for (final e in (jsonDecode(raw) as Map<String, dynamic>).entries) {
+        final d = e.value as Map<String, dynamic>;
+        final text = d['text'] as String? ?? '';
+        if (text.isNotEmpty) _draftText[e.key] = text;
+        // A file deleted or moved since then is dropped from the draft.
+        final files = [
+          for (final f in d['files'] as List? ?? const [])
+            if (File(f as String).existsSync()) f
+        ];
+        if (files.isNotEmpty) _attachments[e.key] = files;
+      }
+    } on Object catch (e) {
+      debugPrint('drafts unreadable: $e');
+    }
   }
 
   /// Where content that isn't a file yet (pasted, dropped from a browser,
@@ -637,7 +711,8 @@ class AppState extends ChangeNotifier {
   void _cleanDrafts() {
     final keep = {
       for (final m in db.outbox())
-        for (final x in m.media) x.localPath
+        for (final x in m.media) x.localPath,
+      for (final files in _attachments.values) ...files,
     };
     final dir = Directory(draftsDir);
     if (!dir.existsSync()) return;
@@ -673,6 +748,8 @@ class AppState extends ChangeNotifier {
   /// bubble shows at once; files upload one at a time so they arrive in order.
   Future<void> sendDraft(String convId, String text) async {
     final files = _attachments.remove(convId) ?? const <String>[];
+    _draftText.remove(convId);
+    _saveDrafts();
     // A reply quotes with the first thing sent.
     final reply = files.isEmpty ? '' : (_replyTo.remove(convId)?.id ?? '');
     final pending = [
@@ -1713,6 +1790,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _sub.cancel();
     backfill.stop();
     avatars.dispose();

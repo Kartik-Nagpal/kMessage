@@ -556,7 +556,14 @@ class _ChatRow extends StatelessWidget {
     final typing = s.isTyping(conv.id);
     final fg = selected ? const Color(0xFFFFFFFF) : null;
     final secondary = selected ? const Color(0xDDFFFFFF) : KColors.secondaryText.resolveFrom(context);
-    final preview = typing ? 'typing…' : (conv.previewFromMe ? 'You: ${conv.preview}' : conv.preview);
+    // Unsent text or attachments show in place of the last message, except
+    // in the open chat, where the composer shows them.
+    final draft = selected ? null : s.draftPreview(conv.id);
+    final preview = typing
+        ? 'typing…'
+        : draft != null
+            ? 'Draft: $draft'
+            : (conv.previewFromMe ? 'You: ${conv.preview}' : conv.preview);
     final bg = KColors.sidebar.resolveFrom(context);
 
     final st = s.settings;
