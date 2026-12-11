@@ -25,7 +25,7 @@ class ConnBanner extends StatelessWidget {
       children: [
         if (text != null)
           GestureDetector(
-            onTap: s.conn == ConnState.browserInactive ? s.userActivity : null,
+            onTap: s.conn == ConnState.browserInactive ? s.reclaimSession : null,
             child: Container(
               width: double.infinity,
               color: color,

@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kmessage/core_bridge/kcore.dart';
 import 'package:kmessage/data/db.dart';
 import 'package:kmessage/data/models.dart';
+import 'package:kmessage/services/android_bridge.dart';
 import 'package:kmessage/services/clipboard_content.dart';
 import 'package:kmessage/state/app_state.dart';
 import 'package:kmessage/ui/app_scope.dart';
@@ -55,6 +56,23 @@ void main() {
     ));
     await t.pump();
   }
+
+  test('a keyboard picture copied by the Android side goes to the open chat', () async {
+    final s = make();
+    final b = AndroidBridge(s);
+    final file = File(p.join(dir.path, 'pizza.jpeg'))..writeAsBytesSync([1, 2, 3]);
+    // No chat open: nowhere to put it.
+    b.onContentInserted(file.path);
+    expect(s.attachments('c'), isEmpty);
+    await s.select('c');
+    b.onContentInserted(file.path);
+    expect(s.attachments('c'), [file.path]);
+    // The Android side couldn't read it.
+    b.onContentInserted(null);
+    expect(s.lastError, contains('keyboard'));
+    expect(s.attachments('c'), hasLength(1));
+    s.dispose();
+  });
 
   test('bytes become a named draft file; two with the same name don\'t collide', () async {
     final s = make();

@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/gestures.dart' show kSecondaryButton;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kmessage/ui/pane_stack.dart';
 import 'package:kmessage/core_bridge/kcore.dart';
 import 'package:kmessage/data/db.dart';
 import 'package:kmessage/data/models.dart';
@@ -172,6 +174,58 @@ void main() {
 
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 4)); // the highlight timer
+    s.dispose();
+  });
+
+  testWidgets('the back button sits at the left edge, clear of the title; Escape goes back too', (t) async {
+    await t.binding.setSurfaceSize(const Size(900, 1400));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final s = make();
+    await t.runAsync(() => s.select('g'));
+    s.openDetails('g');
+    await t.pumpWidget(AppScope(
+      state: s,
+      child: CupertinoApp(home: CupertinoPageScaffold(child: ChatDetails(convId: 'g', onBack: s.closeDetails))),
+    ));
+    await t.pump();
+    final back = t.getRect(find.byKey(const ValueKey('details-back')));
+    final title = t.getRect(find.text('Details'));
+    expect(back.left, 0);
+    expect(back.right, lessThan(title.left));
+    await t.sendKeyEvent(LogicalKeyboardKey.escape);
+    expect(s.detailsOpen, isFalse);
+    s.dispose();
+  });
+
+  testWidgets('phone layout: a rightward swipe on the page goes back to the chat', (t) async {
+    await t.binding.setSurfaceSize(const Size(400, 800));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final s = make();
+    await t.runAsync(() => s.select('g'));
+    s.openDetails('g');
+    await t.pumpWidget(AppScope(
+      state: s,
+      child: CupertinoApp(
+        home: CupertinoPageScaffold(
+          child: ListenableBuilder(
+            listenable: s,
+            builder: (context, _) => PaneStack(
+              ids: s.paneIds,
+              onBack: s.goBack,
+              builder: (context, id) => id.startsWith('details:')
+                  ? ChatDetails(convId: 'g', onBack: s.goBack)
+                  : const SizedBox.expand(),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await t.pumpAndSettle();
+    // From the middle of the page, well away from the screen edge.
+    await t.dragFrom(const Offset(200, 500), const Offset(260, 0));
+    await t.pumpAndSettle();
+    expect(s.detailsOpen, isFalse);
+    expect(s.selectedId, 'g');
     s.dispose();
   });
 

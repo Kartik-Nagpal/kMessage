@@ -18,6 +18,8 @@ void main() {
     });
   }
 
+  const soon = Duration(seconds: 5);
+
   test('desktop: bumped, reclaims once after the delay', () {
     run(true, (a, p, reclaims) {
       p.onBumped(byOther: true);
@@ -39,21 +41,20 @@ void main() {
       // No onActive: still bumped.
       a.elapse(SessionPolicy.passiveCheck);
       expect(reclaims(), 2);
-      a.elapse(SessionPolicy.passiveCheck);
-      expect(reclaims(), 3);
       p.onActive();
       a.elapse(const Duration(hours: 1));
-      expect(reclaims(), 3);
+      expect(reclaims(), 2);
     });
   });
 
-  test('a touch while bumped reclaims at once and cancels the timer', () {
+  test('desktop: using the window does not take the session from the phone', () {
     run(true, (a, p, reclaims) {
       p.onBumped(byOther: true);
       p.touch();
-      expect(reclaims(), 1);
-      p.onActive();
-      a.elapse(const Duration(minutes: 10));
+      p.touch();
+      expect(reclaims(), 0);
+      // The delayed reclaim still happens.
+      a.elapse(SessionPolicy.reclaimDelay);
       expect(reclaims(), 1);
     });
   });
@@ -63,86 +64,132 @@ void main() {
       p.touch();
       expect(reclaims(), 0);
     });
+    run(false, (a, p, reclaims) {
+      p.touch();
+      expect(reclaims(), 0);
+    });
   });
 
-  test('desktop in recent use keeps reclaiming after the short delay', () {
+  test('desktop: bumped right after taking the session (phone in use) goes passive', () {
+    run(true, (a, p, reclaims) {
+      p.onBumped(byOther: true);
+      a.elapse(SessionPolicy.reclaimDelay);
+      p.onActive();
+      expect(reclaims(), 1);
+      // The phone app takes it straight back.
+      a.elapse(soon);
+      p.onBumped(byOther: true);
+      expect(p.passive, isTrue);
+      p.touch(); // using the desktop changes nothing
+      a.elapse(SessionPolicy.passiveCheck - const Duration(seconds: 1));
+      expect(reclaims(), 1);
+      a.elapse(const Duration(seconds: 1));
+      expect(reclaims(), 2);
+      // The check: active for a moment, then the phone takes it back again.
+      p.onActive();
+      a.elapse(soon);
+      p.onBumped(byOther: true);
+      expect(p.passive, isTrue);
+      a.elapse(SessionPolicy.passiveCheck);
+      expect(reclaims(), 3);
+      // The phone was put away: the check's reclaim sticks.
+      p.onActive();
+      expect(p.passive, isFalse);
+      a.elapse(const Duration(hours: 1));
+      expect(reclaims(), 3);
+    });
+  });
+
+  test('desktop: bumped after sending (a reclaim it was told about) goes passive', () {
+    run(true, (a, p, reclaims) {
+      p.onBumped(byOther: true);
+      p.noteReclaim(); // AppState took the session to send
+      p.onActive();
+      a.elapse(soon);
+      p.onBumped(byOther: true);
+      expect(p.passive, isTrue);
+      a.elapse(SessionPolicy.reclaimDelay * 2);
+      expect(reclaims(), 0);
+    });
+  });
+
+  test('desktop: bumped long after its last reclaim (a background wake-up) is not passive', () {
     run(true, (a, p, reclaims) {
       for (var i = 0; i < 3; i++) {
         p.onBumped(byOther: true);
         expect(p.passive, isFalse);
         a.elapse(SessionPolicy.reclaimDelay);
         p.onActive();
-        a.elapse(const Duration(seconds: 20));
+        a.elapse(const Duration(minutes: 1));
       }
       expect(reclaims(), 3);
     });
   });
 
-  test('unattended desktop bumped again soon goes passive: one check per 5 minutes', () {
-    run(true, (a, p, reclaims) {
-      a.elapse(SessionPolicy.idleAfter + const Duration(minutes: 1)); // nobody here
-      p.onBumped(byOther: true);
-      expect(p.passive, isFalse); // first bump: maybe just a phone catching up
-      a.elapse(SessionPolicy.reclaimDelay);
-      expect(reclaims(), 1);
-      p.onActive();
-      a.elapse(const Duration(seconds: 30));
-      p.onBumped(byOther: true); // taken straight back: someone is using it
-      expect(p.passive, isTrue);
-      a.elapse(SessionPolicy.passiveCheck - const Duration(seconds: 1));
-      expect(reclaims(), 1);
-      a.elapse(const Duration(seconds: 1));
-      expect(reclaims(), 2);
-      p.onActive();
-      // Left alone for longer than the contend window: back to normal.
-      a.elapse(SessionPolicy.contendWindow + const Duration(seconds: 1));
-      p.onBumped(byOther: true);
-      expect(p.passive, isFalse);
-    });
-  });
-
-  test('touching a passive desktop reclaims and leaves passive mode', () {
-    run(true, (a, p, reclaims) {
-      a.elapse(SessionPolicy.idleAfter + const Duration(minutes: 1));
-      p.onBumped(byOther: true);
-      a.elapse(SessionPolicy.reclaimDelay);
-      p.onActive();
-      p.onBumped(byOther: true);
-      expect(p.passive, isTrue);
-      p.touch();
-      expect(reclaims(), 2);
-      expect(p.passive, isFalse);
-      p.onActive();
-      p.onBumped(byOther: true);
-      expect(p.passive, isFalse);
-    });
-  });
-
-  test('phone never reclaims by itself when another device takes the session', () {
+  test('phone on screen: takes the session back after a short pause', () {
     run(false, (a, p, reclaims) {
+      p.onBumped(byOther: true);
+      expect(reclaims(), 0);
+      a.elapse(SessionPolicy.phoneReclaimDelay);
+      expect(reclaims(), 1);
+      p.onActive();
+      // Every time, however often the desktop checks.
+      p.onBumped(byOther: true);
+      a.elapse(SessionPolicy.phoneReclaimDelay);
+      expect(reclaims(), 2);
+    });
+  });
+
+  test('phone on screen: a touch reclaims at once, and only once', () {
+    run(false, (a, p, reclaims) {
+      p.onBumped(byOther: true);
+      p.touch();
+      expect(reclaims(), 1);
+      p.onActive();
+      a.elapse(const Duration(minutes: 10));
+      expect(reclaims(), 1);
+    });
+  });
+
+  test('phone in the background never reclaims by itself', () {
+    run(false, (a, p, reclaims) {
+      p.foreground = false;
       p.onBumped(byOther: true);
       a.elapse(const Duration(hours: 2));
       expect(reclaims(), 0);
-      p.touch();
-      expect(reclaims(), 1);
     });
   });
 
-  test('a session Google retired is reclaimed at once, except by a backgrounded phone', () {
+  test('phone sent to the background before its pause ends does not reclaim', () {
+    run(false, (a, p, reclaims) {
+      p.onBumped(byOther: true);
+      p.foreground = false;
+      a.elapse(const Duration(minutes: 1));
+      expect(reclaims(), 0);
+    });
+  });
+
+  test('a session Google retired is reclaimed at once, except on a backgrounded phone', () {
     run(true, (a, p, reclaims) {
       p.onBumped(byOther: false);
       expect(reclaims(), 1);
     });
     run(false, (a, p, reclaims) {
-      p.foreground = true;
       p.onBumped(byOther: false);
       expect(reclaims(), 1);
     });
     run(false, (a, p, reclaims) {
       p.foreground = false;
       p.onBumped(byOther: false);
-      a.elapse(const Duration(hours: 1));
       expect(reclaims(), 0);
+    });
+  });
+
+  test('desktop: a retired session whose reclaim failed is retried on a touch', () {
+    run(true, (a, p, reclaims) {
+      p.onBumped(byOther: false);
+      p.touch();
+      expect(reclaims(), 2);
     });
   });
 }

@@ -26,6 +26,10 @@ object Engines {
     private const val ID = "main"
     private var wakeChannel: MethodChannel? = null
 
+    /** Dart's `kmessage/android` channel, for the few calls made from this side. */
+    var androidChannel: MethodChannel? = null
+        private set
+
     /** A notification's chat, tapped while no activity was alive (see MainActivity). */
     @Volatile var tappedChat: String? = null
 
@@ -60,7 +64,8 @@ object Engines {
                 )
             )
         }
-        MethodChannel(messenger, "kmessage/android").setMethodCallHandler { call, result ->
+        androidChannel = MethodChannel(messenger, "kmessage/android")
+        androidChannel!!.setMethodCallHandler { call, result ->
             fun open(intent: Intent) {
                 app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }

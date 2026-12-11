@@ -31,6 +31,22 @@ class AndroidBridge {
     _wake.setMethodCallHandler((call) async {
       if (call.method == 'wake') unawaited(onWake());
     });
+    _android.setMethodCallHandler((call) async {
+      if (call.method == 'contentInserted') onContentInserted((call.arguments as Map?)?['path'] as String?);
+    });
+  }
+
+  /// A picture chosen on the keyboard (its clipboard, a GIF, a sticker),
+  /// already copied to [path] by MainActivity; null if it couldn't be read.
+  /// It goes to the open chat, whose message box the keyboard was typing in.
+  void onContentInserted(String? path) {
+    if (path == null) {
+      state.showError('Couldn’t read that picture from the keyboard.');
+      return;
+    }
+    final open = state.selectedId;
+    if (open == null || state.composing) return;
+    state.addAttachmentFiles(open, [path]);
   }
 
   /// One catch-up at a time. A wake-up that arrives during one (a message

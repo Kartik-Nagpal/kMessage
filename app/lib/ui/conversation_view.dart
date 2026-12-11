@@ -323,7 +323,12 @@ class _Header extends StatelessWidget {
     final header = GestureDetector(
         key: const ValueKey('conv-header'),
         behavior: HitTestBehavior.opaque,
-        onTap: () => AppScope.read(context).openDetails(conv.id),
+        onTap: () {
+          // Off the message box first, so the keyboard doesn't stay up
+          // over the details page.
+          FocusManager.instance.primaryFocus?.unfocus();
+          AppScope.read(context).openDetails(conv.id);
+        },
         onSecondaryTapUp: (d) => menu(d.globalPosition),
         onLongPressStart: (d) => menu(d.globalPosition),
         child: Column(

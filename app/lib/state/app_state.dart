@@ -1011,10 +1011,11 @@ class AppState extends ChangeNotifier {
     // Back to a window or screen showing a chat: its notification is seen.
     final open = selectedId;
     if (open != null) dismissNotification(open);
-    // Using this device takes the active session back if another has it.
+    // Coming back to the phone app takes the active session back; a desktop
+    // leaves it with the phone until something is sent (session_policy.dart).
     session.touch();
     if (open == null || !hasSession) return;
-    if (!await ensureActive()) return;
+    if (session.desktop ? conn == ConnState.browserInactive : !await ensureActive()) return;
     // Statuses and messages missed while away (a dozing phone, a bumped
     // session) show up without leaving and re-entering the chat.
     final t = _threads[open];
@@ -1038,6 +1039,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _reclaim() async {
     if (conn != ConnState.browserInactive) return;
+    session.noteReclaim();
     try {
       await core.call('reactivate');
     } on KcoreException catch (e) {
@@ -1111,7 +1113,9 @@ class AppState extends ChangeNotifier {
     if (draft != null && !canReply(draft)) _replyTo.remove(convId);
     final t = _threadFor(convId);
     notifyListeners();
-    await ensureActive();
+    // A desktop without the session shows what it has; the next check (or
+    // sending) brings the chat up to date.
+    if (session.desktop ? conn == ConnState.browserInactive : !await ensureActive()) return;
     await _fetchLatest(t);
     _markRead(convId);
     // Anything notified while it was opening (a cold start from a tap).
@@ -1680,7 +1684,14 @@ class AppState extends ChangeNotifier {
   }
 
   void _error(Object e) {
-    lastError = e is KcoreException ? e.message : e.toString();
+    var text = e is KcoreException ? e.message : e.toString();
+    // Go's wording for a request the phone never answered.
+    if (text.contains('context deadline exceeded')) {
+      text = conn == ConnState.browserInactive
+          ? 'kMessage is active on another device, so that didn’t go through.'
+          : 'The phone didn’t answer in time. Check that it’s online and try again.';
+    }
+    lastError = text;
     debugPrint('kmessage error: $e');
     notifyListeners();
   }

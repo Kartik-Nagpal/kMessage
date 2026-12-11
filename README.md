@@ -90,7 +90,7 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Composer | `+` | attach photos, videos or files: they wait as thumbnails above the text box (scroll sideways, ✕ removes one) and go with Send |
 | Open chat (desktop) | drag files, or a picture from a web page, onto it | "Drop to attach": they join the thumbnails above the text box |
 | Composer | `Ctrl+V` (desktop), or **Paste** in the text menu | copied files or a copied picture (a screenshot, "Copy image") join the thumbnails; text pastes as text |
-| Composer (Android) | pick a picture, GIF or sticker in the keyboard | joins the thumbnails |
+| Composer (Android) | pick a picture, GIF or sticker in the keyboard, or a picture in its clipboard | joins the thumbnails |
 | Another Android app | **Share** → kMessage | "Send to…": pick a chat; the files go to its thumbnails and text to its message box. Nothing is sent until you press Send |
 | Chat, compose, Archived (phone layout) | swipe in from the left edge, or right anywhere in a thread except on an RCS bubble (that replies), or Android's back gesture | the page slides away with your finger over the one beneath (let go early to stay) |
 | Chat list (phone layout) | pull down | reveal the search field |
@@ -170,7 +170,7 @@ connected. Anything more than 10 minutes overdue (kMessage was closed or offline
 silently: a banner asks you to **Send Now** or **Discard**.
 
 **Chat details**: click the name at the top of a conversation. The page (it slides in on the
-phone layout and replaces the chat on desktop; `‹` or back returns) shows who is in the chat with
+phone layout and replaces the chat on desktop; `‹`, back, a swipe to the right or Esc returns) shows who is in the chat with
 their numbers (click a person to open your chat with them), switches for **Hide Alerts** and
 **Pin**, **Rename Group…** (RCS groups), Archive, Block and Delete, and three lists of everything
 shared in the chat: **Photos & Videos**, **Files** and **Links**. Click an item to open it;
@@ -197,17 +197,19 @@ nothing until it takes it back. If both took it back right away they would steal
 other every few seconds, each missing updates in between (late notifications, a message stuck on
 "Sending…"). So kMessage follows rules (`app/lib/services/session_policy.dart`):
 
-- **The device you last touched wins.** A tap, a key press, moving the mouse over the window or
-  focusing it takes the slot at once. The other device shows **Active on another device — tap to
-  use here**.
+- **The phone app, while it is on screen, keeps the slot.** If something takes it, the phone
+  takes it back 4 seconds later (at once on a tap); the pause lets a computer finish a check.
 - **Phone in the background** never takes the slot by itself. Each Google Messages notification
   wakes kMessage, which takes the slot for a few seconds, fetches what arrived and notifies
   (see [Android](#android)).
-- **Computer** takes the slot back 15 seconds after losing it, which leaves the phone time for
-  that fetch. If it loses it again within 2 minutes and nobody has touched the computer for
-  5 minutes, another device is in use: the computer then only checks in every 5 minutes (it
-  takes the slot, fetches, notifies, and keeps the slot if nothing takes it away). So desktop
-  notifications can be up to 5 minutes late while you are using the phone.
+- **Computer** takes the slot when you send a message, or click the **Active on another device —
+  tap to use here** banner; just using the window doesn't. After losing the slot it takes it back
+  once, 15 seconds later, which leaves a background phone time for its fetch. If it loses the
+  slot again within 20 seconds of taking it, the phone app is in use: the computer then only
+  checks in every 5 minutes (it takes the slot, fetches and notifies, and keeps the slot if the
+  phone doesn't take it back). So while you are using the phone, the computer shows the banner,
+  its chats and notifications can be up to 5 minutes behind, and opening a chat there shows
+  what it already has.
 - After taking the slot, kMessage reloads the chat list and the open chat and notifies for
   anything that arrived meanwhile. A scheduled message that comes due takes the slot too.
 - `kcli` still takes the slot back by itself, so running it next to the app makes the two trade it.
@@ -285,6 +287,12 @@ newest message's time, even when they reach kMessage out of order (a burst after
 sorted first). It is removed when you open the chat, when the chat is read on another kMessage
 device, and when you read it in Google Messages on the phone (Google Messages taking its own
 notification down makes kMessage refresh). Opening kMessage also runs a catch-up.
+
+Pictures from the keyboard are taken by `ImeContent.kt`, not by Flutter: Flutter reads the whole
+picture on the main thread and passes it to Dart as JSON, which for a 5 MB photo takes longer than
+the 2 seconds a keyboard waits (Samsung's then says "Can't add images…" although the picture
+arrives). The class replaces a private field of Flutter's view; if a Flutter upgrade breaks that,
+it logs `kmessage-ime` and Flutter's own handling stays.
 
 Notifications have inline **Reply** and **Mark as Read**. Replayed messages newer than the last
 one seen notify once each, even across restarts. Data lives in the app's private storage.

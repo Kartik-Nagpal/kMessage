@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.util.Log
 import java.io.File
 
@@ -19,7 +18,7 @@ class ShareActivity : Activity() {
         super.onCreate(savedInstanceState)
         val shared = intent
         Thread {
-            val item = runCatching { read(shared) }.onFailure { Log.w(TAG, "share failed", it) }.getOrNull()
+            val item = runCatching { read(shared) }.onFailure { Log.w("kmessage-share", "share failed", it) }.getOrNull()
             runOnUiThread {
                 if (item != null) Engines.shared = item
                 startActivity(
@@ -51,41 +50,9 @@ class ShareActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun streams(i: Intent): List<Uri> = i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
 
-    /** Copies [uri] into [dir] under its display name; null if unreadable or too large. */
-    private fun copy(uri: Uri, dir: File): String? = try {
-        var name = "shared"
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst() && !c.isNull(0)) name = c.getString(0)
-        }
-        name = name.substringAfterLast('/').ifBlank { "shared" }
-        if (!name.contains('.')) {
-            val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(contentResolver.getType(uri))
-            if (ext != null) name = "$name.$ext"
-        }
-        val out = File(dir, name)
-        var total = 0L
-        val ok = contentResolver.openInputStream(uri)?.use { input ->
-            out.outputStream().use { o ->
-                val buf = ByteArray(1 shl 16)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > MAX_BYTES) return@use false
-                    o.write(buf, 0, n)
-                }
-                true
-            }
-        } ?: false
-        if (ok) out.absolutePath else null.also { out.delete() }
-    } catch (e: Exception) {
-        Log.w(TAG, "couldn't read a shared item", e)
-        null
-    }
+    private fun copy(uri: Uri, dir: File): String? = copyUri(this, uri, dir)
 
     private companion object {
-        const val TAG = "kmessage-share"
         const val MAX_ITEMS = 20
-        const val MAX_BYTES = 100L * 1024 * 1024
     }
 }

@@ -200,15 +200,32 @@ void main() {
     s.dispose();
   });
 
-  test('pointer moves over a bumped window ask for the session once, not once each', () async {
+  test('desktop without the session: using the window or opening a chat leaves it with the phone', () async {
     final core = FakeCore();
     final s = make(core);
     core.ctrl.add({'kind': 'state', 'state': 'browser_inactive', 'detail': 'BROWSER_INACTIVE'});
+    core.calls.clear();
     for (var i = 0; i < 20; i++) {
       s.userActivity();
     }
+    await s.select('c');
+    await s.onFocus();
+    await tick();
+    expect(core.calls.map((c) => c.$1), isNot(contains('reactivate')));
+    expect(core.calls.map((c) => c.$1), isNot(contains('fetchMessages')));
+    // The banner's "tap to use here": one request, however often it is hit.
+    for (var i = 0; i < 5; i++) {
+      unawaited(s.reclaimSession());
+    }
     await tick();
     expect(core.calls.where((c) => c.$1 == 'reactivate'), hasLength(1));
+    s.dispose();
+  });
+
+  test('a request the phone never answered is reported in plain words', () {
+    final s = make(FakeCore());
+    s.showError('fetchMessages: context deadline exceeded');
+    expect(s.lastError, contains('didn’t answer in time'));
     s.dispose();
   });
 

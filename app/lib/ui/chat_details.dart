@@ -10,6 +10,7 @@ import 'app_scope.dart';
 import 'chat_list.dart' show confirmBlock, confirmDelete, promptRename;
 import 'context_menu.dart';
 import 'conversation_view.dart' show openImageViewer;
+import 'pane_stack.dart';
 import 'text_tools.dart';
 import 'theme.dart';
 import 'video_viewer.dart';
@@ -85,6 +86,53 @@ class _ChatDetailsState extends State<ChatDetails> {
     ];
     final complete = s.db.backfillRow(c.id)?.done ?? false;
     final accent = c.isRcs ? KColors.rcsBlue : KColors.smsGreen;
+    // Escape goes back, and so does a rightward swipe anywhere on the page
+    // (phone layout), like in the chat itself.
+    return Focus(
+      focusNode: _focus,
+      onKeyEvent: (_, e) {
+        if (e is! KeyDownEvent || e.logicalKey != LogicalKeyboardKey.escape) return KeyEventResult.ignored;
+        widget.onBack();
+        return KeyEventResult.handled;
+      },
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: (_) => _swipe = null,
+        onHorizontalDragUpdate: (d) {
+          // Decided by the first movement: only a rightward drag goes back.
+          _swipe ??= d.delta.dx > 0 && (PaneStack.maybeOf(context)?.startBackDrag() ?? false);
+          if (_swipe!) PaneStack.maybeOf(context)?.updateBackDrag(d.delta.dx);
+        },
+        onHorizontalDragEnd: (d) => _swipeEnd(d.primaryVelocity ?? 0),
+        onHorizontalDragCancel: () => _swipeEnd(0),
+        child: _page(context, s, c, others, complete, accent),
+      ),
+    );
+  }
+
+  final _focus = FocusNode(debugLabel: 'chat details');
+  bool? _swipe;
+
+  void _swipeEnd(double velocity) {
+    final back = _swipe ?? false;
+    _swipe = null;
+    if (back) PaneStack.maybeOf(context)?.endBackDrag(velocity);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    // Taking the focus from the message box also puts the keyboard away.
+    _focus.requestFocus();
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  Widget _page(BuildContext context, AppState s, Conversation c, List<Participant> others, bool complete, Color accent) {
     return Column(
       children: [
         _bar(context),
@@ -144,6 +192,9 @@ class _ChatDetailsState extends State<ChatDetails> {
   Widget _bar(BuildContext context) => Container(
         color: KColors.background.resolveFrom(context),
         height: 44,
+        // Full width, or the stack shrinks to the title and the back button
+        // lands on top of it.
+        width: double.infinity,
         child: Stack(alignment: Alignment.center, children: [
           Text('Details', style: KText.body(context).copyWith(fontWeight: FontWeight.w600)),
           Positioned(
