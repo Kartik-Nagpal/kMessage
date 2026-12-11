@@ -252,3 +252,5 @@ reorganised.
 | Search parity, old cache vs imported | identical hit counts for six queries (39 to 30,673 hits) |
 | Search, newest 200 hits of 2,012 | 3 ms |
 | Newest 100 messages of a 69,934-message chat | under 0.1 ms |
+| Windows (GitHub's Windows runner) | the cross-built core runs and has FTS5; a running `.exe` and a loaded DLL can both be renamed aside and replaced, which the in-place updater relies on (`core/update/swap_windows_test.go`) |
+| CI | every push builds a Linux tarball (20 MB), a debug APK (112 MB) and a Windows zip (35 MB) |
