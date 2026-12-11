@@ -24,7 +24,7 @@ import 'text_tools.dart';
 import 'theme.dart';
 import 'video_viewer.dart';
 
-/// iMessage's six tapbacks, mapped to Google's native reaction types so they
+/// The six quick reactions, mapped to Google's native reaction types so they
 /// render as real reactions on Android (‼️ → 😮, ❓ → 🤔).
 const tapbacks = ['❤️', '👍', '👎', '😂', '😮', '🤔'];
 
@@ -190,7 +190,7 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
         _Header(conv: conv, onBack: widget.onBack),
         Container(height: 0.5, color: KColors.separator.resolveFrom(context)),
         Expanded(
-          // Swiping left anywhere in the thread reveals timestamps (iMessage).
+          // Swiping left anywhere in the thread reveals timestamps.
           child: GestureDetector(
             onHorizontalDragUpdate: (d) => _threadDrag(d.delta.dx),
             onHorizontalDragEnd: (d) => _threadDragEnd(d.primaryVelocity ?? 0),
@@ -293,7 +293,7 @@ class _RevealRow extends AnimatedWidget {
     return Stack(
       alignment: Alignment.centerRight,
       children: [
-        // Outgoing bubbles slide fully; incoming ones stay put like iMessage
+        // Outgoing bubbles slide fully; incoming ones stay put,
         // only shifting the time into view.
         Transform.translate(offset: Offset(fromMe ? -v : 0, 0), child: child),
         if (v > 0)
@@ -322,7 +322,7 @@ class _Header extends StatelessWidget {
     // Same background as the thread below (a different shade read as a
     // discoloured band); the hairline separator under it marks the edge.
     // Clicking the name opens the chat's details page (people, settings,
-    // photos, files, links), like iMessage's "Name ›"; right-click or
+    // photos, files, links), like a "Name ›" link; right-click or
     // long-press gives the quick menu.
     void menu(Offset at) => showContextMenu(context, position: at, items: conversationMenu(context, conv));
     final header = GestureDetector(

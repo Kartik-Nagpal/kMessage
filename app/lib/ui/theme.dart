@@ -2,7 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 
 import 'app_scope.dart';
 
-/// iMessage design tokens. Dynamic colors resolve for light/dark.
+/// Design tokens. Dynamic colors resolve for light/dark.
 abstract final class KColors {
   /// Flash behind a message opened from search.
   static const searchHighlight = CupertinoDynamicColor.withBrightness(
@@ -69,7 +69,7 @@ abstract final class KText {
       TextStyle(fontFamily: _family, fontSize: size, color: KColors.secondaryText.resolveFrom(c));
 }
 
-/// Initials avatar with the iMessage grey gradient.
+/// Initials avatar with a grey gradient.
 class Avatar extends StatelessWidget {
   const Avatar({super.key, required this.name, this.size = 40, this.isGroup = false, this.photoKey = '', this.color = ''});
   final String name;
