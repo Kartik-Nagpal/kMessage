@@ -106,12 +106,12 @@ void main() {
     await pumpChat(t, s, 'c');
     await t.enterText(find.byType(CupertinoTextField), 'on my way');
     await t.pump(const Duration(milliseconds: 600));
-    expect(s.hasDraft('c'), isTrue);
+    expect(s.draftPreview('c'), 'on my way');
     await t.tap(find.byKey(const ValueKey('send-button')));
     await t.pump(const Duration(milliseconds: 600));
     expect(core.sent('sendText'), ['on my way']);
-    expect(s.hasDraft('c'), isFalse);
-    expect(make().hasDraft('c'), isFalse);
+    expect(s.draftPreview('c'), isNull);
+    expect(make().draftPreview('c'), isNull);
     await t.pump(const Duration(seconds: 5)); // the typing timer
   });
 

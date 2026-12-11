@@ -1139,9 +1139,8 @@ class AppState extends ChangeNotifier {
     if (sessionStorage == 'file' && db.getKv('plain_session_warned') == null) {
       db.setKv('plain_session_warned', '1');
       _error(plainSessionWarning);
-    } else if (sessionStorage == 'keyring') {
-      notifyListeners();
     }
+    notifyListeners();
   }
 
   Future<void> _refreshWhenConnected() async {

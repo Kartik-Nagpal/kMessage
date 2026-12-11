@@ -198,11 +198,7 @@ func (c *Core) newLibgmClient(ad *libgm.AuthData) *libgm.Client {
 func (c *Core) HasSession() bool {
 	// A session that is there but can't be read right now (keyring locked)
 	// still counts: the app must not offer to pair over it.
-	if c.Store.Exists() {
-		return true
-	}
-	_, err := c.Store.Load()
-	return err == nil
+	return c.Store.Exists()
 }
 
 // Connect loads the saved session and starts the long-poll. ctx governs the
