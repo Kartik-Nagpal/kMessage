@@ -165,18 +165,47 @@ Already known from kMessage itself (details and numbers are in `README.md`):
 | Opening a chat sends `GET_CONVERSATION_TYPE` and `LIST_MESSAGES`, and `MESSAGE_READ` (conversation, newest message id) if it was unread | observed |
 | Idle for 2 minutes: the web client sends nothing, no pings. The server sends a heartbeat every 10 s | observed |
 | Each received message is acknowledged about 0.5 s later (libgm batches every 5 s) | observed |
-| **Two clients were active at once.** kcli connected and received `BROWSER_ACTIVE`; the browser got no inactive alert, no reply flagged "not active", and no "Use here" dialog; both then received the pushes for changes the browser made | observed, unexplained |
+| **Two clients were active at once.** kcli connected and received `BROWSER_ACTIVE`; the browser got no inactive alert, no reply flagged "not active", and no "Use here" dialog; both then received the pushes for changes the browser made | observed; explained under "How many devices can be active" |
 | When its long poll drops, the web client opens a new one; the server answers "ack count 0" and "start read". The web client sends no `GET_UPDATES` or list request afterwards | observed (the outage test only blocked new requests; the open stream kept delivering) |
 | **A chat deleted on the phone is pushed with status 8 (`TRASH_FOLDER`)**, not 3 (`DELETED`), to every connected client | observed |
 | **Pushed conversation events can lack field 1 (the conversation id).** For the test chats (SMS short codes) the id was only in field 31.1, which is where the web client falls back to. `GET_CONVERSATION` replies do have field 1 | observed |
-| Replies to the browser's requests did not show up in kcli this time, unlike kMessage's log of 2026-12-10 | observed, unexplained |
+| Replies to the browser's requests did not show up in kcli. Replies are delivered per pairing: only connections on the same pairing see each other's replies | measured |
+
+## How many devices can be active (measured 2026-12-11)
+
+"One active device" is wrong. What was measured, with kcli on the desktop pairing, the kMessage
+app on two phones (each its own pairing) and Chrome:
+
+| Setup | Result |
+|---|---|
+| Two connections on **one pairing** (kcli twice; or kcli beside the desktop app) | Neither is bumped. The older connection gets a `BROWSER_ACTIVE` alert for the newer one's session and sees its replies. A pairing is one device |
+| **Two pairings**, both libgm (desktop pairing + one phone) | Both stay active and both receive pushes, whichever takes the slot last. No inactive alert on either, checked in both orders |
+| Two libgm pairings **+ a real browser** | All three active |
+| **Three libgm pairings** (desktop pairing + two phones) | Bumping starts at once. The third to take the slot gets one of the other two told `BROWSER_INACTIVE` within a second; an on-screen phone reclaims a few seconds later, which bumps another; the one that doesn't reclaim stays out |
+
+- libgm pairs as device type `TABLET` (`util.BrowserDetailsMessage`); the browser pairs as web.
+  The web client's own text says a phone allows "up to 2 tablet devices at the same time". The
+  measurements match: **two tablet-type devices may be active together, and a web-type one does
+  not count against them.**
+- The bumping kMessage's session policy was written for (66 inactive alerts on 2026-12-08 and
+  2026-12-10) happened with three kMessage devices open. With two there is none.
+- Which of the two active devices gets bumped by a third was not pinned down (it was not simply
+  the one that had held the slot longest). In the three-device run each on-screen phone showed
+  "Active on another device" only for a few seconds before taking the slot back; the client that
+  never reclaims (kcli here) is the one that ends up out.
+- Not tested: whether a libgm client that pairs as `WEB` gets its own slot beside two tablets (a
+  real browser does), and whether two web-type clients bump each other (the web client's "open in
+  more than one tab or browser" dialog suggests they do).
+
+Also seen when a client connects: alerts 22 (`PUSH_THROTTLING`), 27
+(`PUSH_THROTTLING_IN_DARK_LAUNCH`) and, 20 s later, 24 (`PUSH_THROTTLE_ENDED`). The phone
+announces when it is holding pushes back, which may be the late pushes measured earlier. kMessage
+currently ignores these alerts.
 
 ## Still to settle
 
-1. **Who gets bumped, and when.** kMessage's own devices bump each other; a browser and kcli did
-   not. Candidates: the device type a client registers with (libgm registers as a tablet, and the
-   web client's own wording allows "up to 2 tablet devices"), or pairing age. Test: kMessage
-   desktop + browser, kMessage phone + browser, two kcli data folders.
+1. A libgm client paired as `WEB`: does it get a third slot? If so, one kMessage device could
+   register as web and three devices would stop competing.
 2. What an inactive client still receives.
 3. Whether kMessage drops pushed conversation updates that have no field 1. If it does, that
    would explain the "chat archived elsewhere whose update was missed" case in the README.
@@ -198,8 +227,12 @@ Already known from kMessage itself (details and numbers are in `README.md`):
 - **Deleted chats**: treat status 8 like deleted, and take a conversation's id from field 31.1
   when field 1 is empty. With that, "a chat deleted on the phone leaves the inbox" needs no extra
   request.
-- **Slot rules need re-examining before they are ported.** If two clients can be active together
-  under some registration, the whole session policy (and the phone's wake-up path) may be
-  unnecessary. This is the most valuable open item for the rebuild.
+- **The slot rules only matter from the third kMessage device on.** With a computer and one
+  phone, both are active and both get pushes, so there is nothing to reclaim, the "active on
+  another device" banner never shows, and the phone's wake-up path is only needed for a dead
+  connection. The policy should do nothing until an inactive alert actually arrives, and the docs
+  should say "two devices at once, a third takes turns".
+- **Show push throttling.** Alerts 22/24/27 could set a state the reconciler uses to poll while
+  the phone is holding pushes back.
 - **Acknowledge sooner.** The web client acks in 0.5 s; libgm's 5 s batches may be part of why
   pushes arrive late. Worth a measurement.
