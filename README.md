@@ -69,6 +69,22 @@ cd app
 flutter run -d linux          # or: flutter build linux --release
 ```
 
+**Where the sign-in is kept**: `session.json` in the data folder holds the pairing keys and your
+Google cookies, so whoever can read it can read and send your messages. It is encrypted
+(AES-256-GCM) with a key the operating system keeps: the desktop keyring on Linux (Secret
+Service: GNOME Keyring, KWallet) and Windows (Credential Manager), and the Android Keystore on
+phones (the key is in `session.key`, wrapped by a Keystore key that never leaves the device).
+The file stays a file because it is rewritten on every connect and is bigger than some keyrings
+take. An older plain `session.json` is encrypted the next time it is saved; kcli uses the same
+key. Settings → Account → **Sign-in storage** shows which it is.
+- **No keyring on the computer** (a bare window manager, a server): the session stays a plain
+  file only your user can read (mode 0600), as before, and kMessage says so once.
+- **Keyring locked or not running**, with an encrypted session: kMessage reports a connection
+  problem and leaves the file alone; it never overwrites a session it can't read. Unlock the
+  keyring and restart.
+- **Key gone** (keyring wiped, app data restored to another phone): the session can't be read,
+  and kMessage asks you to sign in again.
+
 The app uses the same data dir as kcli (`~/.local/share/kmessage`), so it reuses the kcli pairing.
 Set `KMESSAGE_DATA_DIR=/some/dir` to run with a separate (unpaired) state.
 Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
@@ -255,7 +271,9 @@ Flutter can't cross-compile a Windows app from Linux, so the app is built on the
 4. WebView2 Runtime is needed for the sign-in window (built into Windows 11).
 
 **Windows test checklist**: Sign in with Google pairs · notifications appear (and clicking opens
-the chat) · a voice message plays in its bubble, and the microphone records one (tap and hold) · trackpad two-finger swipes on chat rows · tray icon + close-to-tray · Start on login
+the chat) · a voice message plays in its bubble, and the microphone records one (tap and hold) ·
+Settings → Account → Sign-in storage says "Encrypted, key in the system keyring" after the first
+start, and kMessage reconnects after a restart without pairing · trackpad two-finger swipes on chat rows · tray icon + close-to-tray · Start on login
 (check Task Manager → Startup apps) · search works after history download.
 
 ## Android

@@ -247,6 +247,14 @@ class _SettingsPageState extends State<SettingsPage> {
                       title: const Text('Connection'),
                       additionalInfo: Text(s.conn.name),
                     ),
+                    if (s.sessionStorage.isNotEmpty)
+                      CupertinoListTile(
+                        key: const ValueKey('session-storage'),
+                        title: const Text('Sign-in storage'),
+                        subtitle: Text(s.sessionStorage == 'keyring'
+                            ? (Platform.isAndroid ? 'Encrypted, key in the Android Keystore' : 'Encrypted, key in the system keyring')
+                            : 'Plain file only your user can read (no keyring found)'),
+                      ),
                     if (kDebugMode)
                       CupertinoListTile(
                         key: const ValueKey('simulate-sign-out'),

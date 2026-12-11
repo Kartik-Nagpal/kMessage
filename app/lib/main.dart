@@ -37,6 +37,9 @@ Future<void> main(List<String> args) async {
   // Android has no XDG/AppData folder: use the app's private storage.
   final dir = Platform.isAndroid ? p.join((await getApplicationSupportDirectory()).path, 'kmessage') : '';
   final init = await core.init(dataDir: dir, logLevel: 'debug');
+  // The session file's key comes from the Android Keystore (on desktop the
+  // core asks the system keyring itself).
+  if (Platform.isAndroid) await AndroidBridge.handOverSessionKey(core);
   final dataDir = init['dataDir'] as String;
   // One copy per data folder (desktop only; Android runs one app process).
   if (!Platform.isAndroid && !SingleInstance.acquire(dataDir)) {

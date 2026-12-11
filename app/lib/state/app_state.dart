@@ -1109,8 +1109,37 @@ class AppState extends ChangeNotifier {
       _error(e);
       return;
     }
+    unawaited(_checkSessionStorage());
     // Refresh the conversation list once the session is active.
     unawaited(_refreshWhenConnected());
+  }
+
+  /// How the session (the Google sign-in) is kept on this device: 'keyring'
+  /// (encrypted with a key held by the system keyring or Android Keystore),
+  /// 'file' (a plain file only this user can read), or '' if not known yet.
+  String sessionStorage = '';
+
+  static final plainSessionWarning = Platform.isAndroid
+      ? 'The Android Keystore couldn’t be used, so your Google sign-in is kept in a plain file in '
+          'kMessage’s private storage.'
+      : 'This computer has no keyring, so your Google sign-in is kept in a plain file that only your '
+          'user account can read. Install a keyring (GNOME Keyring or KWallet) to have it encrypted.';
+
+  Future<void> _checkSessionStorage() async {
+    try {
+      final st = await core.call('state');
+      if (st is! Map) return;
+      sessionStorage = st['sessionStorage'] as String? ?? '';
+    } on KcoreException catch (_) {
+      return;
+    }
+    // Said once: there is nothing to do about it inside kMessage.
+    if (sessionStorage == 'file' && db.getKv('plain_session_warned') == null) {
+      db.setKv('plain_session_warned', '1');
+      _error(plainSessionWarning);
+    } else if (sessionStorage == 'keyring') {
+      notifyListeners();
+    }
   }
 
   Future<void> _refreshWhenConnected() async {
@@ -1199,6 +1228,7 @@ class AppState extends ChangeNotifier {
       await core.call('pair', {'cookies': cookies});
       final again = signedOut;
       hasSession = true;
+      unawaited(_checkSessionStorage());
       pairEmoji = null;
       _clearSignedOut();
       notifyListeners();

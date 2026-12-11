@@ -12,6 +12,7 @@ import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.FlutterEngineCache
 import io.flutter.embedding.engine.dart.DartExecutor
@@ -71,6 +72,13 @@ object Engines {
             }
             when (call.method) {
                 "listenerEnabled" -> result.success(GmListener.isEnabled(app))
+                // The session file's key, unwrapped by the Android Keystore.
+                "sessionKey" -> try {
+                    result.success(SessionKey.get(app))
+                } catch (e: Exception) {
+                    Log.w("kmessage-session", "session key unavailable", e)
+                    result.error("keystore", e.message, null)
+                }
                 "openListenerSettings" -> {
                     open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); result.success(null)
                 }

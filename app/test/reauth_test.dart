@@ -35,6 +35,7 @@ class FakeCore extends Kcore {
 }
 
 void main() {
+  group('session storage', sessionStorageTests);
   late Directory dir;
   late LocalDb db;
   late FakeCore core;
@@ -129,5 +130,52 @@ void main() {
     expect(find.text('Signed out of Google Messages'), findsOneWidget);
     expect(find.textContaining('unsent and scheduled messages are kept'), findsOneWidget);
     expect(find.byKey(const ValueKey('google-signin')), findsOneWidget);
+  });
+}
+
+/// Answers `state` with how the core says the session is stored.
+class StorageCore extends Kcore {
+  StorageCore(this.storage) : super.forTesting();
+  final String storage;
+  @override
+  Stream<Map<String, dynamic>> get events => const Stream.empty();
+  @override
+  Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async =>
+      method == 'state' ? {'state': 'connecting', 'hasSession': true, 'sessionStorage': storage} : null;
+}
+
+void sessionStorageTests() {
+  late Directory dir;
+  late LocalDb db;
+  setUp(() {
+    dir = Directory.systemTemp.createTempSync('kmessage_storage');
+    db = LocalDb.open(dir.path);
+  });
+  tearDown(() {
+    db.close();
+    dir.deleteSync(recursive: true);
+  });
+
+  test('no keyring: the plain-file warning is shown once, not on every start', () async {
+    var s = AppState(StorageCore('file'), db, hasSession: true, dataDir: dir.path);
+    await s.connect();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(s.sessionStorage, 'file');
+    expect(s.lastError, AppState.plainSessionWarning);
+    s.dispose();
+
+    s = AppState(StorageCore('file'), db, hasSession: true, dataDir: dir.path);
+    await s.connect();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(s.lastError, isNull);
+    s.dispose();
+  });
+
+  test('a keyring: no warning', () async {
+    final s = AppState(StorageCore('keyring'), db, hasSession: true, dataDir: dir.path);
+    await s.connect();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect((s.sessionStorage, s.lastError), ('keyring', null));
+    s.dispose();
   });
 }

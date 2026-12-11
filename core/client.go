@@ -196,6 +196,11 @@ func (c *Core) newLibgmClient(ad *libgm.AuthData) *libgm.Client {
 
 // HasSession reports whether a paired session exists on disk.
 func (c *Core) HasSession() bool {
+	// A session that is there but can't be read right now (keyring locked)
+	// still counts: the app must not offer to pair over it.
+	if c.Store.Exists() {
+		return true
+	}
 	_, err := c.Store.Load()
 	return err == nil
 }
@@ -204,7 +209,11 @@ func (c *Core) HasSession() bool {
 // lifetime of the long-poll connection, so pass a long-lived context.
 func (c *Core) Connect(ctx context.Context) error {
 	ad, err := c.Store.Load()
-	if err != nil {
+	if errors.Is(err, ErrSessionKey) {
+		// The file is there but nothing can read it any more.
+		c.setState(StateReauthRequired, err.Error())
+		return err
+	} else if err != nil {
 		return err
 	}
 	cli := c.newLibgmClient(ad)
