@@ -279,6 +279,11 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 	e.committed, e.unread, e.started = max, unread, time.Now()
 	e.app.Version, e.app.Build, e.app.Variant = p.AppVersion, p.AppBuild, p.Variant
 	e.update = api.UpdateInfo{Current: p.AppVersion, Variant: p.Variant}
+	if p.UpdateURL != "" {
+		at := update.GitHub()
+		at.Web, at.API = p.UpdateURL, p.UpdateURL+"/api"
+		e.updates = at
+	}
 	for _, o := range left {
 		if o.State == db.OutSending {
 			e.leftSending[o.ID] = true

@@ -47,6 +47,10 @@ type OpenParams struct {
 	AppVersion string `json:"appVersion"`
 	AppBuild   int    `json:"appBuild"`
 	Variant    string `json:"variant"`
+	// UpdateURL, in test builds, is where to look for updates in place of
+	// the project's releases (a local folder served over HTTP). A release
+	// found there must still be signed with the release key.
+	UpdateURL string `json:"updateUrl"`
 }
 
 type ChatListParams struct {

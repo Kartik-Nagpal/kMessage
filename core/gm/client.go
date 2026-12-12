@@ -108,12 +108,6 @@ type Core struct {
 	Log   zerolog.Logger
 	Store *SessionStore
 
-	// AutoReclaim takes the active web session back whenever another client
-	// grabs it. Only for single-purpose tools (kcli): two apps that both do
-	// this steal the session from each other every few seconds, and each is
-	// deaf while bumped. The app decides when to reclaim (session_policy.dart).
-	AutoReclaim bool
-
 	mu      sync.Mutex
 	cli     *libgm.Client
 	state   ConnState
@@ -393,27 +387,6 @@ func (c *Core) classifyFatal(err error) {
 	c.setState(StateTransientError, err.Error())
 }
 
-// reactivate tries to reclaim the active web session (another client — e.g.
-// messages.google.com or the app — took it). Only with AutoReclaim.
-func (c *Core) reactivate() {
-	for _, wait := range []time.Duration{5 * time.Second, 10 * time.Second, 30 * time.Second} {
-		time.Sleep(wait)
-		if c.State() != StateBrowserInactive {
-			return
-		}
-		cli, err := c.client()
-		if err != nil {
-			return
-		}
-		if err := cli.SetActiveSession(context.Background()); err != nil {
-			c.Log.Warn().Err(err).Msg("SetActiveSession failed")
-			continue
-		}
-		c.Log.Info().Msg("Reclaimed active session")
-		return
-	}
-}
-
 // Reactivate takes the active web session; the app calls it when its
 // session policy says so (user interaction, a wake-up, a periodic check).
 func (c *Core) Reactivate(ctx context.Context) error {
@@ -492,10 +465,9 @@ func (c *Core) handleAlert(evt *gmproto.UserAlertEvent) {
 	case gmproto.AlertType_BROWSER_INACTIVE,
 		gmproto.AlertType_BROWSER_INACTIVE_FROM_TIMEOUT,
 		gmproto.AlertType_BROWSER_INACTIVE_FROM_INACTIVITY:
+		// Another device has the phone's attention. What to do about it is
+		// the engine's decision (engine/policy.go), not this layer's.
 		c.setState(StateBrowserInactive, t.String())
-		if c.AutoReclaim {
-			go c.reactivate()
-		}
 	case gmproto.AlertType_BROWSER_ACTIVE:
 		c.setState(StateConnected, "browser active")
 	case gmproto.AlertType_PUSH_THROTTLING, gmproto.AlertType_PUSH_THROTTLE_STARTED,

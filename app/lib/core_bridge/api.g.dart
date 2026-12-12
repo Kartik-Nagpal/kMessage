@@ -1289,6 +1289,7 @@ class OpenParams {
     this.appVersion = '',
     this.appBuild = 0,
     this.variant = '',
+    this.updateUrl = '',
   });
 
   factory OpenParams.fromJson(Map<String, dynamic> j) => OpenParams(
@@ -1296,6 +1297,7 @@ class OpenParams {
         appVersion: j['appVersion'] as String? ?? '',
         appBuild: (j['appBuild'] as num?)?.toInt() ?? 0,
         variant: j['variant'] as String? ?? '',
+        updateUrl: j['updateUrl'] as String? ?? '',
       );
 
   /// SessionKey is the 32-byte key for the saved sign-in, base64, on
@@ -1311,11 +1313,17 @@ class OpenParams {
 
   final String variant;
 
+  /// UpdateURL, in test builds, is where to look for updates in place of
+  /// the project's releases (a local folder served over HTTP). A release
+  /// found there must still be signed with the release key.
+  final String updateUrl;
+
   Map<String, dynamic> toJson() => {
         'sessionKey': sessionKey,
         'appVersion': appVersion,
         'appBuild': appBuild,
         'variant': variant,
+        'updateUrl': updateUrl,
       };
 }
 
@@ -2161,7 +2169,7 @@ class Engine {
   Future<BuildInfo> selfCheck() async => BuildInfo.fromJson(_map(await transport.call('selfCheck', const {})));
 
   /// Takes the data folder, opens the database (importing the old cache the first time, with progress in Status.import) and starts the engine. Everything else needs this first.
-  Future<Status> open({String sessionKey = '', String appVersion = '', int appBuild = 0, String variant = ''}) async => Status.fromJson(_map(await transport.call('open', {'sessionKey': sessionKey, 'appVersion': appVersion, 'appBuild': appBuild, 'variant': variant})));
+  Future<Status> open({String sessionKey = '', String appVersion = '', int appBuild = 0, String variant = '', String updateUrl = ''}) async => Status.fromJson(_map(await transport.call('open', {'sessionKey': sessionKey, 'appVersion': appVersion, 'appBuild': appBuild, 'variant': variant, 'updateUrl': updateUrl})));
 
   /// The app's state apart from chats. Read it again when the "status" scope is dirty.
   Future<Status> status() async => Status.fromJson(_map(await transport.call('status', const {})));

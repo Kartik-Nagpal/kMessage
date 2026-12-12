@@ -436,3 +436,126 @@ func cmdExport(ctx context.Context, log zerolog.Logger, args []string) error {
 	fmt.Printf("wrote %d messages to %s\n", len(all), path)
 	return nil
 }
+
+// cmdThread prints a chat's newest stored messages. Text only with -show.
+func cmdThread(ctx context.Context, log zerolog.Logger, args []string) error {
+	fs := flag.NewFlagSet("thread", flag.ExitOnError)
+	n := fs.Int("n", 30, "how many")
+	show := fs.Bool("show", false, "print the text")
+	pos, err := parseInterleaved(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return errors.New("usage: kcli thread CONV [-n N] [-show]")
+	}
+	h, err := startEngine(ctx, log, true)
+	if err != nil {
+		return err
+	}
+	defer h.eng.Shutdown()
+	w, err := ask[api.ThreadWindow](ctx, h, "threadWindow", api.ThreadWindowParams{ConvID: pos[0], Limit: min(*n, 200)})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		printJSON(w)
+		return nil
+	}
+	for i := len(w.Messages) - 1; i >= 0; i-- {
+		m := w.Messages[i]
+		who := "them"
+		if m.FromMe {
+			who = "me"
+		}
+		text := fmt.Sprintf("(%d chars, %d attachments)", len([]rune(m.Text)), len(m.Attachments))
+		if *show {
+			text = trunc(oneLine(m.Text), 100)
+		}
+		fmt.Printf("%s  %-4s %-9s %s  %s\n", m.At.Local().Format("2006-01-02 15:04"), who, m.Status, m.ID, text)
+	}
+	fmt.Printf("%d messages shown, %d waiting, %d scheduled; reached the start: %v\n", len(w.Messages), len(w.Pending), len(w.Scheduled), w.ReachedStart)
+	return nil
+}
+
+// cmdSend sends a message (or a file) the way the app does: through the
+// outbox, waiting until the phone's own copy of it has been seen.
+func cmdSend(ctx context.Context, log zerolog.Logger, args []string) error {
+	fs := flag.NewFlagSet("send", flag.ExitOnError)
+	file := fs.String("file", "", "send this file (the text, if any, follows it)")
+	pos, err := parseInterleaved(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) < 1 || (len(pos) < 2 && *file == "") {
+		return errors.New("usage: kcli send CONV TEXT... [-file PATH]")
+	}
+	if *sessionDir != "" {
+		return errors.New("send needs kcli's own pairing: a visitor on another kMessage's sign-in (-session) only reads")
+	}
+	conv, text := pos[0], strings.Join(pos[1:], " ")
+	h, err := startEngine(ctx, log, false)
+	if err != nil {
+		return err
+	}
+	defer h.eng.Shutdown()
+	if err := settle(ctx, h, 60*time.Second); err != nil {
+		return err
+	}
+	if *file != "" {
+		if _, err := ask[api.Draft](ctx, h, "addDraftFiles", api.DraftFilesParams{ConvID: conv, Paths: []string{*file}}); err != nil {
+			return err
+		}
+	}
+	if _, err := ask[api.None](ctx, h, "setDraft", api.SetDraftParams{ConvID: conv, Text: text}); err != nil {
+		return err
+	}
+	if _, err := ask[api.None](ctx, h, "sendDraft", api.SendDraftParams{ConvID: conv}); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(3 * time.Minute)
+	for time.Now().Before(deadline) {
+		w, err := ask[api.ThreadWindow](ctx, h, "threadWindow", api.ThreadWindowParams{ConvID: conv, Limit: 5})
+		if err != nil {
+			return err
+		}
+		if len(w.Pending) == 0 {
+			fmt.Println("sent: the phone has it")
+			return nil
+		}
+		for _, m := range w.Pending {
+			if m.Status == api.StatusFailed {
+				return fmt.Errorf("not delivered: %s", m.Error)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	return errors.New("still waiting for the phone to confirm it after 3 minutes (it stays in the outbox)")
+}
+
+// cmdReact toggles a reaction on a stored message.
+func cmdReact(ctx context.Context, log zerolog.Logger, args []string) error {
+	if len(args) != 2 {
+		return errors.New("usage: kcli react MSGID EMOJI")
+	}
+	if *sessionDir != "" {
+		return errors.New("react needs kcli's own pairing: a visitor on another kMessage's sign-in (-session) only reads")
+	}
+	h, err := startEngine(ctx, log, false)
+	if err != nil {
+		return err
+	}
+	defer h.eng.Shutdown()
+	if err := settle(ctx, h, 60*time.Second); err != nil {
+		return err
+	}
+	if _, err := ask[api.None](ctx, h, "react", api.ReactParams{MessageID: args[0], Emoji: args[1]}); err != nil {
+		return err
+	}
+	time.Sleep(3 * time.Second) // the request goes out in the background
+	return nil
+}

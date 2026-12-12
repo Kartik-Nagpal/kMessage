@@ -30,6 +30,11 @@ const variant = String.fromEnvironment('KM_VARIANT', defaultValue: 'classic');
 const appVersion = String.fromEnvironment('KM_VERSION', defaultValue: 'dev');
 const appBuild = int.fromEnvironment('KM_BUILD');
 
+/// For trying the updater out: look for updates here in place of the
+/// project's releases. (What is found must still be signed with the
+/// release key.)
+const updateUrl = String.fromEnvironment('KM_UPDATE_URL');
+
 /// How starting up is going, for the variant's root widget: it shows
 /// progress until [app] is there, or what went wrong.
 class Startup extends ChangeNotifier {
@@ -115,7 +120,7 @@ Future<void> _start(Startup startup, List<String> args) async {
     final key = Platform.isAndroid ? await AndroidBridge.sessionKey() : '';
     final Status status;
     try {
-      status = await engine.open(sessionKey: key, appVersion: appVersion, appBuild: appBuild, variant: variant);
+      status = await engine.open(sessionKey: key, appVersion: appVersion, appBuild: appBuild, variant: variant, updateUrl: updateUrl);
     } finally {
       await progress.cancel();
     }
