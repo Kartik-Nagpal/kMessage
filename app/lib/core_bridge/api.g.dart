@@ -1286,18 +1286,36 @@ class OpDone {
 class OpenParams {
   OpenParams({
     this.sessionKey = '',
+    this.appVersion = '',
+    this.appBuild = 0,
+    this.variant = '',
   });
 
   factory OpenParams.fromJson(Map<String, dynamic> j) => OpenParams(
         sessionKey: j['sessionKey'] as String? ?? '',
+        appVersion: j['appVersion'] as String? ?? '',
+        appBuild: (j['appBuild'] as num?)?.toInt() ?? 0,
+        variant: j['variant'] as String? ?? '',
       );
 
   /// SessionKey is the 32-byte key for the saved sign-in, base64, on
   /// platforms where the app holds it (Android Keystore). Empty elsewhere.
   final String sessionKey;
 
+  /// What this copy of the app is, for the updater: its version (0.3.0), its
+  /// build number (it grows with every release; 0 for a development build)
+  /// and its UI variant.
+  final String appVersion;
+
+  final int appBuild;
+
+  final String variant;
+
   Map<String, dynamic> toJson() => {
         'sessionKey': sessionKey,
+        'appVersion': appVersion,
+        'appBuild': appBuild,
+        'variant': variant,
       };
 }
 
@@ -2143,7 +2161,7 @@ class Engine {
   Future<BuildInfo> selfCheck() async => BuildInfo.fromJson(_map(await transport.call('selfCheck', const {})));
 
   /// Takes the data folder, opens the database (importing the old cache the first time, with progress in Status.import) and starts the engine. Everything else needs this first.
-  Future<Status> open({String sessionKey = ''}) async => Status.fromJson(_map(await transport.call('open', {'sessionKey': sessionKey})));
+  Future<Status> open({String sessionKey = '', String appVersion = '', int appBuild = 0, String variant = ''}) async => Status.fromJson(_map(await transport.call('open', {'sessionKey': sessionKey, 'appVersion': appVersion, 'appBuild': appBuild, 'variant': variant})));
 
   /// The app's state apart from chats. Read it again when the "status" scope is dirty.
   Future<Status> status() async => Status.fromJson(_map(await transport.call('status', const {})));

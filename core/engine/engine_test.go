@@ -343,7 +343,7 @@ func TestAKeyringLockedSessionIsNotASignOut(t *testing.T) {
 func TestEveryCallIsServed(t *testing.T) {
 	s := api.NewServer()
 	New(Options{Dir: t.TempDir(), Phone: gmfake.New(), Queue: api.NewQueue(), Log: zerolog.Nop()}).Register(s)
-	if got := strings.Join(s.Missing(), " "); got != "selfCheck checkForUpdate applyUpdate" {
+	if got := strings.Join(s.Missing(), " "); got != "selfCheck" {
 		t.Fatalf("not served: %s", got)
 	}
 }

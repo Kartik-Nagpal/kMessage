@@ -9,6 +9,7 @@ import '../core_bridge/engine.dart';
 import 'chat_list.dart';
 import '../services/audio_playback.dart';
 import '../services/device_conditions.dart';
+import '../services/updater.dart';
 import '../services/voice_recorder.dart';
 import 'composer.dart';
 import 'connection.dart';
@@ -57,6 +58,28 @@ class App {
 
   /// The in-chat audio player (voice messages, audio files).
   late final AudioPlayback audio = AudioPlayback();
+
+  /// Installs a downloaded update (set at startup; null in tests that
+  /// don't need it).
+  Updater? updater;
+
+  /// Installs the update the engine has ready. Returns a message for the
+  /// user if it couldn't be done.
+  Future<String?> installUpdate() async {
+    final why = await (updater?.install(connection.status.update) ?? Future.value('Updates aren’t available in this build.'));
+    if (why != null) connection.showError(why);
+    return why;
+  }
+
+  /// Looks for a newer version now.
+  Future<void> checkForUpdate() async {
+    try {
+      await engine.checkForUpdate();
+    } on EngineException catch (e) {
+      connection.showError(e);
+    }
+    connection.refresh();
+  }
 
   /// Records voice messages; swapped out in tests.
   VoiceRecorder recorder = SystemVoiceRecorder();

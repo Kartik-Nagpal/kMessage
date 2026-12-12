@@ -17,11 +17,18 @@ import '../services/effects.dart';
 import '../services/notifications.dart';
 import '../services/single_instance.dart';
 import '../services/timing.dart';
+import '../services/updater.dart';
 import '../services/video_frame.dart';
 import '../stores/app.dart';
 
 /// The UI variant this binary was built as (see docs/adding-a-ui.md).
 const variant = String.fromEnvironment('KM_VARIANT', defaultValue: 'classic');
+
+/// This build's version and build number (install.sh, release.sh and CI
+/// pass them from pubspec.yaml). A build without them is a development
+/// build, which doesn't update itself.
+const appVersion = String.fromEnvironment('KM_VERSION', defaultValue: 'dev');
+const appBuild = int.fromEnvironment('KM_BUILD');
 
 /// How starting up is going, for the variant's root widget: it shows
 /// progress until [app] is there, or what went wrong.
@@ -78,6 +85,12 @@ Future<void> _start(Startup startup, List<String> args) async {
     final dataDir = init['dataDir'] as String? ?? '';
     timingMark('core ready');
     // One copy per data folder (desktop; Android runs one app process).
+    if (!Platform.isAndroid && !SingleInstance.held && args.contains(afterUpdateArg)) {
+      // Started by an update: the old copy is on its way out.
+      for (var i = 0; i < 100 && !SingleInstance.acquire(dataDir); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
     if (!Platform.isAndroid && !SingleInstance.held && !SingleInstance.acquire(dataDir)) {
       // Already running (maybe hidden in the tray): bring that window back.
       SingleInstance.requestShow(dataDir);
@@ -102,7 +115,7 @@ Future<void> _start(Startup startup, List<String> args) async {
     final key = Platform.isAndroid ? await AndroidBridge.sessionKey() : '';
     final Status status;
     try {
-      status = await engine.open(sessionKey: key);
+      status = await engine.open(sessionKey: key, appVersion: appVersion, appBuild: appBuild, variant: variant);
     } finally {
       await progress.cancel();
     }
@@ -110,6 +123,7 @@ Future<void> _start(Startup startup, List<String> args) async {
     debugPrint('kmessage-open: ok conn=${status.conn.wire} session=${status.hasSession} imported=${status.import.total}');
 
     final app = App(engine, status: status, grabFrame: grabVideoFrame)..start();
+    app.updater = Updater(engine, quit: () async => DesktopShell.instance?.quit());
     timingMark('stores loaded');
     await Notifier.instance.init(
       onOpen: (convId) => _openChat(app, convId),

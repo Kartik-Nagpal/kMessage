@@ -67,7 +67,11 @@ fi
 cd "$app"
 # Each UI variant has its own entry point; the rest of the app is shared.
 [[ -f lib/main_$variant.dart ]] || { echo "no such UI variant: $variant (expected app/lib/main_$variant.dart)" >&2; exit 2; }
-target=(-t "lib/main_$variant.dart" "--dart-define=KM_VARIANT=$variant")
+# The version and build number from pubspec.yaml go into the app: the
+# updater compares them with what a release offers.
+version_line="$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')"
+target=(-t "lib/main_$variant.dart" "--dart-define=KM_VARIANT=$variant"
+  "--dart-define=KM_VERSION=${version_line%%+*}" "--dart-define=KM_BUILD=${version_line#*+}")
 
 # --- desktop -------------------------------------------------------------------
 if ((desktop)); then

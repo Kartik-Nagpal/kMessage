@@ -15,7 +15,12 @@ Needs Flutter on PATH; adb from PATH or the Android SDK (ANDROID_HOME, or
 #>
 param([switch]$Desktop, [switch]$Phones, [switch]$Release, [switch]$NoLaunch, [string]$Variant = 'classic')
 # Each UI variant has its own entry point (app/lib/main_<variant>.dart).
-$target = @('-t', "lib/main_$Variant.dart", "--dart-define=KM_VARIANT=$Variant")
+# The version and build number from pubspec.yaml go into the app: the
+# updater compares them with what a release offers.
+$versionLine = ((Select-String -Path (Join-Path $PSScriptRoot 'app\pubspec.yaml') -Pattern '^version:\s*(\S+)').Matches[0].Groups[1].Value)
+$appVersion, $appBuild = $versionLine -split '\+', 2
+$target = @('-t', "lib/main_$Variant.dart", "--dart-define=KM_VARIANT=$Variant",
+    "--dart-define=KM_VERSION=$appVersion", "--dart-define=KM_BUILD=$appBuild")
 $ErrorActionPreference = 'Stop'
 
 $doDesktop = -not $Phones -or $Desktop

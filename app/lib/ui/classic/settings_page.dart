@@ -248,6 +248,45 @@ class _SettingsPageState extends State<SettingsPage> {
                   ],
                 ),
                 CupertinoListSection.insetGrouped(
+                  header: const Text('UPDATES'),
+                  footer: Text(s.update.unsupported.isNotEmpty
+                      ? s.update.unsupported
+                      : 'kMessage checks its GitHub releases once a day and downloads a newer version in the '
+                          'background. Nothing is installed until you choose to restart.'),
+                  children: [
+                    CupertinoListTile(
+                      key: const ValueKey('update-version'),
+                      title: const Text('Version'),
+                      additionalInfo: Text('${s.update.current.isEmpty ? 'dev' : s.update.current} (${s.update.variant.isEmpty ? 'classic' : s.update.variant})'),
+                    ),
+                    if (s.update.downloaded)
+                      CupertinoListTile(
+                        key: const ValueKey('update-install'),
+                        title: Text('Restart to update to ${s.update.available}'),
+                        trailing: const Icon(CupertinoIcons.arrow_down_circle, size: 20),
+                        onTap: () => s.app.installUpdate(),
+                      )
+                    else
+                      CupertinoListTile(
+                        key: const ValueKey('update-check'),
+                        title: const Text('Check Now'),
+                        subtitle: s.update.available.isNotEmpty ? Text('${s.update.available} is available') : null,
+                        trailing: const Icon(CupertinoIcons.chevron_forward, size: 16),
+                        onTap: () => s.app.checkForUpdate(),
+                      ),
+                    CupertinoListTile(
+                      title: const Text('Check for updates automatically'),
+                      trailing: sw(s.engineSettings.checkForUpdates,
+                          (v) => s.app.settings.update(st, checkForUpdates: v)),
+                    ),
+                    CupertinoListTile(
+                      title: const Text('Include pre-releases'),
+                      trailing: sw(s.engineSettings.includePrereleases,
+                          (v) => s.app.settings.update(st, includePrereleases: v)),
+                    ),
+                  ],
+                ),
+                CupertinoListSection.insetGrouped(
                   header: const Text('ACCOUNT'),
                   children: [
                     CupertinoListTile(

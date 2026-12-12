@@ -41,6 +41,12 @@ type OpenParams struct {
 	// SessionKey is the 32-byte key for the saved sign-in, base64, on
 	// platforms where the app holds it (Android Keystore). Empty elsewhere.
 	SessionKey string `json:"sessionKey"`
+	// What this copy of the app is, for the updater: its version (0.3.0), its
+	// build number (it grows with every release; 0 for a development build)
+	// and its UI variant.
+	AppVersion string `json:"appVersion"`
+	AppBuild   int    `json:"appBuild"`
+	Variant    string `json:"variant"`
 }
 
 type ChatListParams struct {

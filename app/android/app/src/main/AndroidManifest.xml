@@ -5,6 +5,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Voice messages (asked for the first time the microphone button is used). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- In-app updates: hand a downloaded, verified APK to the system's
+         installer (Updater.kt), without a confirmation where Android allows
+         an app to update itself. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <application
         android:label="${appLabel}"
         android:name="${applicationName}"
@@ -84,6 +89,9 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and

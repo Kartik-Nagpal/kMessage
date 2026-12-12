@@ -101,7 +101,10 @@ jobs:
           KCORE_LIB="$RUNNER_TEMP/libkcore_fake.so" flutter test test/integration/fake_phone_test.dart
       - name: Build
         working-directory: app
-        run: flutter build linux --release -t lib/main_$VARIANT.dart --dart-define=KM_VARIANT=$VARIANT
+        run: |
+          v="$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')"
+          flutter build linux --release -t lib/main_$VARIANT.dart --dart-define=KM_VARIANT=$VARIANT \
+            --dart-define=KM_VERSION="${v%%+*}" --dart-define=KM_BUILD="${v#*+}"
       - name: Package
         run: |
           pkg=kMessage-${GITHUB_SHA::7}-linux-x64-$VARIANT
@@ -143,8 +146,10 @@ jobs:
         # Maven Central sometimes answers "429 Too Many Requests" to shared
         # runners; what was downloaded is kept, so a retry picks up from there.
         run: |
+          v="$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')"
           for attempt in 1 2 3; do
-            flutter build apk --debug --target-platform android-arm64 -t lib/main_$VARIANT.dart --dart-define=KM_VARIANT=$VARIANT && exit 0
+            flutter build apk --debug --target-platform android-arm64 -t lib/main_$VARIANT.dart --dart-define=KM_VARIANT=$VARIANT \
+              --dart-define=KM_VERSION="${v%%+*}" --dart-define=KM_BUILD="${v#*+}" && exit 0
             echo "::warning::build attempt $attempt failed; retrying in 60 s"
             sleep 60
           done
@@ -197,14 +202,21 @@ jobs:
         shell: pwsh
         run: |
           $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$null, [ref]$errors) | Out-Null
-          if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
+          foreach ($f in "$PWD\install.ps1", "$PWD\app\windows\packaging\install.ps1") {
+            [System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$errors) | Out-Null
+            if ($errors) { $errors | ForEach-Object { Write-Error $_ }; exit 1 }
+          }
       - name: Build
         working-directory: app
         shell: pwsh
         env:
           KCORE_DLL: ${{ github.workspace }}\core-windows\kcore.dll
-        run: flutter build windows --release -t lib/main_$env:VARIANT.dart --dart-define=KM_VARIANT=$env:VARIANT
+        run: |
+          # The version goes into the app (the updater compares it with what
+          # a release offers); release.sh publishes this very build.
+          $v = (Select-String -Path pubspec.yaml -Pattern '^version:\s*(\S+)').Matches[0].Groups[1].Value
+          $name, $build = $v -split '\+', 2
+          flutter build windows --release -t lib/main_$env:VARIANT.dart --dart-define=KM_VARIANT=$env:VARIANT --dart-define=KM_VERSION=$name --dart-define=KM_BUILD=$build
       - name: The app bundles the core built from this commit
         shell: pwsh
         run: |
@@ -214,9 +226,12 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
+          # One folder with the app and its installer in it, as releases are packed.
           $pkg = "kMessage-$($env:GITHUB_SHA.Substring(0,7))-windows-x64-$env:VARIANT"
-          New-Item -ItemType Directory -Force -Path out | Out-Null
-          Compress-Archive -Path app\build\windows\x64\runner\Release\* -DestinationPath "out\$pkg.zip"
+          New-Item -ItemType Directory -Force -Path "out\$pkg" | Out-Null
+          Copy-Item -Recurse app\build\windows\x64\runner\Release\* "out\$pkg\"
+          Copy-Item app\windows\packaging\install.ps1 "out\$pkg\"
+          Compress-Archive -Path "out\$pkg" -DestinationPath "out\$pkg.zip"
       - uses: actions/upload-artifact@v7
         with:
           name: windows

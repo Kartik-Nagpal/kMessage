@@ -35,6 +35,19 @@ class ConnBanner extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 12, fontWeight: FontWeight.w600)),
           ),
+        if (s.update.downloaded)
+          GestureDetector(
+            key: const ValueKey('update-banner'),
+            onTap: () => s.app.installUpdate(),
+            child: Container(
+              width: double.infinity,
+              color: const Color(0xFF34C759),
+              padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 12),
+              child: Text('kMessage ${s.update.available} is ready — click to restart and update',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Color(0xFFFFFFFF), fontSize: 12, fontWeight: FontWeight.w600)),
+            ),
+          ),
         if (s.overdueScheduled.isNotEmpty)
           GestureDetector(
             key: const ValueKey('overdue-banner'),

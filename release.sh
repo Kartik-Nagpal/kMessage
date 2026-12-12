@@ -1,12 +1,21 @@
 #!/usr/bin/env bash
-# Builds a release-signed Android APK and a Linux x64 tarball and publishes
-# them as a GitHub Release (tag v<version> from app/pubspec.yaml). The APK is
-# for sideloading or Obtainium; the tarball carries its own install.sh.
+# Builds a release-signed Android APK and a Linux x64 tarball, takes the
+# Windows build that CI made from the same commit, and publishes them as a
+# GitHub Release (tag v<version> from app/pubspec.yaml) together with the
+# signed manifest installed copies update themselves from (update.json).
+# The APK is for sideloading or Obtainium; the tarball and the zip carry
+# their own installers.
 #
 #   ./release.sh             build, verify, tag and publish
 #   ./release.sh --dry-run   build and verify only; print what would be published
 #   ./release.sh --prerelease   publish as a pre-release (alpha/beta): "Latest" stays
 #                               on the last full release. Use a version like 0.2.0-alpha.1+5
+#   ./release.sh --no-windows   don't wait for CI's Windows build: publish without it
+#                               (Windows copies then see no update for this release)
+#
+# The update manifest is signed with ~/.local/share/kmessage-signing/update_ed25519
+# (see docs/development.md). That key and the Android keystore beside it stay on
+# this machine; nothing on GitHub can sign a release.
 #
 # Before each release, bump `version:` in app/pubspec.yaml: the name (0.1.0)
 # becomes the tag, and the build number after `+` must go up every release,
@@ -18,6 +27,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app="$root/app"
 
 dry=0
+windows=1
 # The UI variant to release (one for now; see docs/adding-a-ui.md).
 variant=classic
 target=(-t "lib/main_$variant.dart" "--dart-define=KM_VARIANT=$variant")
@@ -26,7 +36,8 @@ for arg in "$@"; do
   case "$arg" in
     --dry-run) dry=1 ;;
     --prerelease) pre=(--prerelease) ;;
-    -h | --help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-windows) windows=0 ;;
+    -h | --help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -55,6 +66,12 @@ done
 version_line="$(grep -m1 '^version:' "$app/pubspec.yaml" | awk '{print $2}')"
 name="${version_line%%+*}" code="${version_line#*+}"
 [[ $name != "$version_line" && $code =~ ^[0-9]+$ ]] || die "app/pubspec.yaml version must look like 1.2.3+4 (got $version_line)"
+# The app knows its own version: the updater compares it with what a
+# release offers.
+target+=("--dart-define=KM_VERSION=$name" "--dart-define=KM_BUILD=$code")
+
+update_key="$HOME/.local/share/kmessage-signing/update_ed25519"
+[[ -f $update_key ]] || die "the update signing key is missing: $update_key (see docs/development.md)"
 tag="v$name"
 
 cd "$root"
@@ -104,6 +121,41 @@ tarball="$rel/$pkg.tar.gz"
 tar -C "$rel" --owner=0 --group=0 -czf "$tarball" "$pkg"
 rm -rf "${rel:?}/$pkg"
 
+# --- Windows: the zip CI built from this very commit -------------------------------
+files=("android-arm64:$variant:$out" "linux-x64:$variant:$tarball")
+zip=""
+if ((windows)); then
+  say "Fetching CI's Windows build of ${head:0:7}"
+  run=""
+  for _ in $(seq 1 90); do # up to 45 minutes for CI to finish
+    read -r run status conclusion < <(gh run list --workflow CI --commit "$head" --event push --limit 1 \
+      --json databaseId,status,conclusion --jq '.[0] | "\(.databaseId) \(.status) \(.conclusion)"' 2>/dev/null || true)
+    [[ ${status:-} == completed ]] && break
+    sleep 30
+  done
+  [[ ${status:-} == completed && ${conclusion:-} == success ]] ||
+    die "CI hasn't built ${head:0:7} successfully (run ${run:-none}: ${status:-not found} ${conclusion:-}). Fix it, or release with --no-windows."
+  win="$rel/windows"
+  mkdir -p "$win"
+  gh run download "$run" --name windows --dir "$win"
+  ci_zip="$(ls "$win"/*-windows-x64-"$variant".zip 2>/dev/null | head -1)"
+  [[ -n $ci_zip ]] || die "CI's Windows artifact has no zip for the $variant variant"
+  # Repacked under the release's name (CI names it after the commit).
+  wpkg="kMessage-$name-windows-x64"
+  (cd "$win" && unzip -q "$ci_zip" && mv "$(basename "$ci_zip" .zip)" "$wpkg" && zip -qr "../$wpkg.zip" "$wpkg")
+  rm -rf "$win"
+  zip="$rel/$wpkg.zip"
+  files+=("windows-x64:$variant:$zip")
+fi
+
+# --- the signed manifest installed copies update from -------------------------------
+say "Signing the update manifest"
+updatesign="$rel/updatesign"
+(cd "$root/core" && go build -o "$updatesign" ./cmd/updatesign)
+"$updatesign" sign -key "$update_key" -version "$name" -build "$code" -out "$rel" "${files[@]}"
+"$updatesign" verify "$rel"
+rm -f "$updatesign"
+
 # --- notes and publish -----------------------------------------------------------
 notes="$(mktemp)"
 trap 'rm -f "$notes"' EXIT
@@ -121,14 +173,26 @@ trap 'rm -f "$notes"' EXIT
   echo '```'
   echo "It installs for your user only (no sudo) and tells you if system libraries are missing"
   echo "(on Ubuntu: \`sudo apt install libgtk-3-0t64 libwebkit2gtk-4.1-0 libmpv2\`). \`install.sh --uninstall\` removes it."
+  if [[ -n $zip ]]; then
+    echo
+    echo "**Windows** (64-bit): download \`$(basename "$zip")\`, extract it, and in the extracted folder run"
+    echo '```'
+    echo "powershell -ExecutionPolicy Bypass -File install.ps1"
+    echo '```'
+  fi
+  echo
+  echo "Installed this way, kMessage updates itself from here on (Settings → Updates)."
 } >"$notes"
 
 if ((dry)); then
-  say "Dry run: would publish $tag at ${head:0:7} with $(basename "$out") ($(du -h "$out" | cut -f1)) and $(basename "$tarball") ($(du -h "$tarball" | cut -f1))"
+  say "Dry run: would publish $tag at ${head:0:7} with $(basename "$out") ($(du -h "$out" | cut -f1)), $(basename "$tarball") ($(du -h "$tarball" | cut -f1))${zip:+, $(basename "$zip") ($(du -h "$zip" | cut -f1))} and the signed update.json"
   cat "$notes"
-  echo; echo "APK: $out"; echo "Linux: $tarball"
+  echo; echo "APK: $out"; echo "Linux: $tarball"; [[ -n $zip ]] && echo "Windows: $zip"; echo "Manifest: $rel/update.json"
   exit 0
 fi
 
 say "Publishing $tag"
-gh release create "$tag" "$out" "$tarball" --target "$head" --title "kMessage $name" --notes-file "$notes" "${pre[@]}"
+assets=("$out" "$tarball")
+[[ -n $zip ]] && assets+=("$zip")
+gh release create "$tag" "${assets[@]}" "$rel/update.json" "$rel/update.json.sig" \
+  --target "$head" --title "kMessage $name" --notes-file "$notes" "${pre[@]}"

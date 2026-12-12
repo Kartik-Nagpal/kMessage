@@ -28,6 +28,7 @@ import (
 	"kmessage/core/gm"
 	"kmessage/core/importer"
 	"kmessage/core/lock"
+	"kmessage/core/update"
 )
 
 // Options is what an Engine is made from.
@@ -51,6 +52,12 @@ type Options struct {
 	Guest bool
 	// NoHistory: don't download history in the background.
 	NoHistory bool
+	// Updates is where updates come from (nil: the project's GitHub
+	// releases). InstallDir, if set, says where the installed app is, and
+	// Platform which build this is (tests).
+	Updates    *update.Source
+	InstallDir func() (dir string, ok bool, why string)
+	Platform   string
 	// ReadOnly: look at the data of a kMessage that may be running. The
 	// data folder isn't taken, nothing is imported or written, and the phone
 	// is never contacted; only calls that read work.
@@ -106,7 +113,18 @@ type Engine struct {
 	notifiedAt  map[string]time.Time // chat -> newest message announced this run
 	replayed    []*gm.Message        // messages gathered for one announcement (see notify.go)
 	replayFlush chan struct{}        // closed when the gathered messages have been announced
-	hist        historyState         // the background history download (history.go)
+	// The updater: this copy's version, where updates come from, and what
+	// is known about a newer one.
+	app struct {
+		Version, Variant string
+		Build            int
+	}
+	updates    *update.Source
+	installDir func() (string, bool, string)
+	platform   func() string
+	update     api.UpdateInfo
+
+	hist historyState // the background history download (history.go)
 
 	fullAsked   map[string]bool // full-size files asked for this run, "<message>/<attachment>"
 	fullQueue   [][2]string
@@ -141,6 +159,17 @@ func New(o Options) *Engine {
 		senders: map[string]int{}, watching: map[string]*watched{}, leftSending: map[int64]bool{},
 		notified: map[string]bool{}, notifiedAt: map[string]time.Time{}, settings: defaultSettings(),
 		fullAsked: map[string]bool{}, avatarPending: map[string]bool{},
+	}
+	e.updates, e.installDir = o.Updates, o.InstallDir
+	if e.updates == nil {
+		e.updates = update.GitHub()
+	}
+	if e.installDir == nil {
+		e.installDir = update.InstallDir
+	}
+	e.platform = update.Platform
+	if o.Platform != "" {
+		e.platform = func() string { return o.Platform }
 	}
 	e.policy = newSlotPolicy(o.Desktop, func() {
 		if !e.guest {
@@ -248,6 +277,8 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 	e.mu.Lock()
 	e.db = d
 	e.committed, e.unread, e.started = max, unread, time.Now()
+	e.app.Version, e.app.Build, e.app.Variant = p.AppVersion, p.AppBuild, p.Variant
+	e.update = api.UpdateInfo{Current: p.AppVersion, Variant: p.Variant}
 	for _, o := range left {
 		if o.State == db.OutSending {
 			e.leftSending[o.ID] = true
@@ -272,6 +303,14 @@ func (e *Engine) Open(ctx context.Context, p api.OpenParams) (api.Status, error)
 	e.goSafely(e.loop)
 	e.goSafely(e.wantLoop)
 	e.goSafely(e.outLoop)
+	if !e.offline && !e.guest {
+		e.goSafely(e.updateLoop)
+		// What an earlier update moved aside (Windows), now that the old
+		// program has exited.
+		if dir, ok, _ := e.installDir(); ok {
+			update.CleanLeftovers(dir)
+		}
+	}
 	if e.phone.HasSession() && !e.offline {
 		e.goSafely(func() { e.connect() })
 	}
@@ -359,6 +398,7 @@ func (e *Engine) Status() api.Status {
 		History:        hist,
 		Phone:          e.phoneRCS,
 		UnreadChats:    e.unread,
+		Update:         e.update,
 		Held:           held,
 		Rev:            e.q.Rev(),
 	}
@@ -409,6 +449,8 @@ func (e *Engine) Register(s *api.Server) {
 	api.Handle(s, "setUIPrefs", e.setUIPrefs)
 	api.Handle(s, "setTyping", e.setTyping)
 	api.Handle(s, "setConditions", e.setConditions)
+	api.Handle(s, "checkForUpdate", e.checkForUpdate)
+	api.Handle(s, "applyUpdate", e.applyUpdate)
 	api.Handle(s, "mediaFile", e.mediaFile)
 	api.Handle(s, "requestFullMedia", e.requestFullMedia)
 	api.Handle(s, "addDraftFiles", e.addDraftFiles)
