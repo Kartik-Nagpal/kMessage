@@ -9,9 +9,25 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../core_bridge/kcore.dart';
 import '../state/app_state.dart';
+import 'timing.dart';
 
 class AndroidBridge {
+  /// Gives the core the key its session file is encrypted with. The key is
+  /// kept wrapped by the Android Keystore (SessionKey.kt). If the Keystore
+  /// can't be used, the core gets none: a session saved in the clear still
+  /// loads, and an encrypted one is left untouched until it can.
+  static Future<void> handOverSessionKey(Kcore core,
+      {MethodChannel channel = const MethodChannel('kmessage/android')}) async {
+    try {
+      final key = await channel.invokeMethod<String>('sessionKey');
+      if (key != null) await core.call('sessionKey', {'key': key});
+    } catch (e) {
+      debugPrint('session key unavailable: $e');
+    }
+  }
+
   AndroidBridge(this.state, {MethodChannel? wake, MethodChannel? android, this.settle = const Duration(seconds: 2)})
       : _wake = wake ?? const MethodChannel('kmessage/wake'),
         _android = android ?? const MethodChannel('kmessage/android');
@@ -95,6 +111,7 @@ class AndroidBridge {
 
   Future<void> _catchUp(bool fresh) async {
     if (!state.hasSession) return;
+    final timing = WakeTiming();
     final now = DateTime.now();
     if (state.conn == ConnState.browserInactive) {
       // The usual case with kMessage also running on a computer.
@@ -117,8 +134,10 @@ class AndroidBridge {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     if (state.conn != ConnState.connected) return;
+    timing.mark('connected');
     // Fetch what arrived (notifies), then leave a moment for stragglers.
     await state.catchUp();
+    timing.mark('caught up');
     await Future<void>.delayed(settle);
     await _wake.invokeMethod('drained');
   }

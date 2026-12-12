@@ -23,6 +23,9 @@ class FakeCore extends Kcore {
   final calls = <Map<String, dynamic>>[];
   final archive = [for (var i = 0; i < 5; i++) convJson('a$i', archived: true, minutesAgo: i)];
 
+  /// What the phone lists as the inbox.
+  List<Map<String, dynamic>> inbox = [];
+
   @override
   Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async {
     calls.add({'method': method, ...params});
@@ -44,6 +47,8 @@ class FakeCore extends Kcore {
       case 'setArchived':
       case 'setBlocked':
         return null;
+      case 'listConversations':
+        return inbox;
     }
     throw KcoreException(method, 'unexpected');
   }
@@ -91,6 +96,44 @@ void main() {
     expect(s.archivedConversations.map((c) => c.id), isNot(contains('a2')));
     expect(s.conversations.map((c) => c.id), contains('a2'));
     expect(s.selectedId, 'a2');
+  });
+
+  test('an archived chat stays archived after a restart, without the phone\'s update', () async {
+    final core = FakeCore();
+    final s = AppState(core, db, hasSession: false, dataDir: dir.path);
+    await s.setArchived('inbox1', true);
+    expect(s.conversations, isEmpty);
+    // The phone's "conversation changed" update never came (another device
+    // held Google's slot); the next run reads the cache.
+    final reloaded = AppState(core, db, hasSession: false, dataDir: dir.path);
+    expect(reloaded.conversations, isEmpty);
+    expect(reloaded.archivedConversations.map((c) => c.id), ['inbox1']);
+  });
+
+  test('a chat archived elsewhere, whose update was missed, leaves the inbox on the next refresh', () async {
+    final core = FakeCore();
+    // The cache still has "gone" in the inbox; the phone has archived it.
+    db.upsertConversations([Conversation(convJson('gone', minutesAgo: 5)), Conversation(convJson('old', minutesAgo: 600))]);
+    core.archive.add(convJson('gone', archived: true, minutesAgo: 5));
+    core.inbox = [convJson('x', minutesAgo: 1), convJson('y', minutesAgo: 60)];
+    final s = AppState(core, db, hasSession: false, dataDir: dir.path);
+    expect(s.conversations.map((c) => c.id), contains('gone'));
+
+    await s.refreshConversations();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    // "gone" should have been between x and y in the phone's list and wasn't:
+    // the archive was read, and it is where the phone has it.
+    expect(core.calls.where((c) => c['method'] == 'listConversationsPage'), isNotEmpty);
+    expect(s.conversations.map((c) => c.id), isNot(contains('gone')));
+    expect(s.archivedConversations.map((c) => c.id), contains('gone'));
+    // "old" is older than anything listed, so its absence says nothing; and
+    // "inbox1" (not in the archive either: deleted on the phone) isn't
+    // looked for again on every refresh.
+    expect(s.conversations.map((c) => c.id), containsAll(['old', 'x', 'y']));
+    final pages = core.calls.where((c) => c['method'] == 'listConversationsPage').length;
+    await s.refreshConversations();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(core.calls.where((c) => c['method'] == 'listConversationsPage').length, pages);
   });
 
   testWidgets('sidebar opens the Archived view, offers Unarchive, and goes back', (t) async {

@@ -25,7 +25,13 @@ class GmListener : NotificationListenerService() {
         if (paired()) Engines.get(this)
     }
 
-    private fun paired() = File(filesDir, "kmessage/session.json").exists()
+    /**
+     * Paired, and not signed out by Google since (Dart keeps "needs_reauth"
+     * while it is): signed out, kMessage can't fetch anything, so waking it
+     * for every message would only run the sync service for nothing.
+     */
+    private fun paired() = File(filesDir, "kmessage/session.json").exists() &&
+        !File(filesDir, "kmessage/needs_reauth").exists()
 
     override fun onListenerDisconnected() {
         if (instance === this) instance = null

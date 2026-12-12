@@ -1,25 +1,30 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:clock/clock.dart';
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kPrimaryButton;
 import 'package:flutter/services.dart';
 
 import '../data/models.dart';
+import '../services/audio_playback.dart' show clipTime;
 import '../services/clipboard_content.dart';
 import '../state/app_state.dart';
 import 'app_scope.dart';
+import 'audio_tile.dart';
 import 'chat_list.dart' show conversationMenu;
 import 'context_menu.dart';
 import 'motion.dart';
 import 'pane_stack.dart';
+import 'share_picker.dart';
 import 'text_tools.dart';
 import 'theme.dart';
 import 'video_viewer.dart';
 
-/// iMessage's six tapbacks, mapped to Google's native reaction types so they
+/// The six quick reactions, mapped to Google's native reaction types so they
 /// render as real reactions on Android (‼️ → 😮, ❓ → 🤔).
 const tapbacks = ['❤️', '👍', '👎', '😂', '😮', '🤔'];
 
@@ -185,7 +190,7 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
         _Header(conv: conv, onBack: widget.onBack),
         Container(height: 0.5, color: KColors.separator.resolveFrom(context)),
         Expanded(
-          // Swiping left anywhere in the thread reveals timestamps (iMessage).
+          // Swiping left anywhere in the thread reveals timestamps.
           child: GestureDetector(
             onHorizontalDragUpdate: (d) => _threadDrag(d.delta.dx),
             onHorizontalDragEnd: (d) => _threadDragEnd(d.primaryVelocity ?? 0),
@@ -288,7 +293,7 @@ class _RevealRow extends AnimatedWidget {
     return Stack(
       alignment: Alignment.centerRight,
       children: [
-        // Outgoing bubbles slide fully; incoming ones stay put like iMessage
+        // Outgoing bubbles slide fully; incoming ones stay put,
         // only shifting the time into view.
         Transform.translate(offset: Offset(fromMe ? -v : 0, 0), child: child),
         if (v > 0)
@@ -317,7 +322,7 @@ class _Header extends StatelessWidget {
     // Same background as the thread below (a different shade read as a
     // discoloured band); the hairline separator under it marks the edge.
     // Clicking the name opens the chat's details page (people, settings,
-    // photos, files, links), like iMessage's "Name ›"; right-click or
+    // photos, files, links), like a "Name ›" link; right-click or
     // long-press gives the quick menu.
     void menu(Offset at) => showContextMenu(context, position: at, items: conversationMenu(context, conv));
     final header = GestureDetector(
@@ -440,6 +445,8 @@ class _MessageBubbleState extends State<_MessageBubble> with SingleTickerProvide
         if (m.text.isNotEmpty)
           MenuItem('Copy', CupertinoIcons.doc_on_doc, () => Clipboard.setData(ClipboardData(text: m.text))),
         ..._linkItems(findLinks(m.text)),
+        if (m.text.isNotEmpty || m.media.isNotEmpty)
+          MenuItem('Forward…', CupertinoIcons.arrowshape_turn_up_right, () => forwardMessage(context, m)),
         MenuItem('Delete for Me', CupertinoIcons.trash, () => s.deleteMessage(m), destructive: true),
       ],
     );
@@ -677,7 +684,8 @@ class _BubbleBody extends StatelessWidget {
     final reactions = m.reactions.where((x) => x.emoji.isNotEmpty).toList();
     final images = m.media.where((x) => x.isImage).toList();
     final videos = m.media.where((x) => x.isVideo).toList();
-    final files = m.media.where((x) => !x.isImage && !x.isVideo).toList();
+    final audios = m.media.where((x) => x.isAudio).toList();
+    final files = m.media.where((x) => !x.isImage && !x.isVideo && !x.isAudio).toList();
     final maxW = MediaQuery.sizeOf(context).width * 0.4 + 120;
 
     return Padding(
@@ -712,6 +720,15 @@ class _BubbleBody extends StatelessWidget {
                         Padding(
                           padding: const EdgeInsets.only(bottom: 2),
                           child: _MediaVideo(media: v, messageId: m.id),
+                        ),
+                      for (final a in audios)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 2),
+                          child: Container(
+                            padding: const EdgeInsets.fromLTRB(8, 7, 12, 7),
+                            decoration: BoxDecoration(color: bg, borderRadius: radius),
+                            child: AudioTile(media: a, messageId: m.id, color: fg),
+                          ),
                         ),
                       if (text.isNotEmpty || files.isNotEmpty)
                         Container(
@@ -1094,17 +1111,195 @@ class _ComposerState extends State<_Composer> {
   final _capitalizer = SentenceCapitalizer();
   final _focus = FocusNode();
   Timer? _typingTimer;
+  Timer? _draftTimer;
   bool _typingSent = false;
+  AppState? _state; // kept for dispose, where the tree can't be searched
 
   @override
   void initState() {
     super.initState();
-    _ctrl.addListener(_onChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_state != null) return;
+    final s = _state = AppScope.read(context);
+    // The chat's unsent text comes back. Set before listening, so restoring
+    // it doesn't tell the other side we are typing.
+    final draft = s.draftText(widget.convId);
+    if (draft.isNotEmpty) {
+      _ctrl.text = draft;
+      _ctrl.selection = TextSelection.collapsed(offset: draft.length);
+    }
+    _ctrl.addListener(_onChanged);
+  }
+
+  // --- Voice message -------------------------------------------------------
+  // The microphone button (RCS chats, empty composer) records in two ways:
+  // a tap starts a recording that Stop puts in the attachment tray; holding
+  // it records while held and sends on release (slide away to cancel).
+  // Recording starts on the press either way, so nothing said is lost; how
+  // long the press lasts decides which it was.
+  static const _holdAfter = Duration(milliseconds: 500);
+  static const _cancelDistance = 80.0;
+
+  _Rec _rec = _Rec.idle;
+  String? _recPath;
+  DateTime? _recStart;
+  Duration _recElapsed = Duration.zero;
+  double _recLevel = 0;
+  Timer? _recTimer;
+  StreamSubscription<double>? _recLevelSub;
+  bool _micDown = false;
+  bool _pressStartedRec = false;
+  Offset _micOrigin = Offset.zero;
+  DateTime _micDownAt = DateTime(0);
+  bool _cancelArmed = false;
+
+  bool get _recording => _rec != _Rec.idle;
+
+  /// The press has lasted long enough to be a hold.
+  bool get _holding => _micDown && _pressStartedRec && clock.now().difference(_micDownAt) >= _holdAfter;
+
+  void _micPointerDown(PointerDownEvent e) {
+    if (e.kind == PointerDeviceKind.mouse && e.buttons != kPrimaryButton) return;
+    _micDown = true;
+    _micOrigin = e.position;
+    _micDownAt = clock.now();
+    _cancelArmed = false;
+    _pressStartedRec = _rec == _Rec.idle;
+    if (_pressStartedRec) _beginRecording();
+  }
+
+  void _micPointerMove(PointerMoveEvent e) {
+    if (!_holding || _rec != _Rec.recording) return;
+    final armed = (e.position - _micOrigin).distance > _cancelDistance;
+    if (armed == _cancelArmed) return;
+    armed ? Haptics.arm() : Haptics.tick();
+    setState(() => _cancelArmed = armed);
+  }
+
+  void _micPointerUp(PointerEvent e) {
+    if (!_micDown) return;
+    final held = _holding;
+    _micDown = false;
+    if (_rec != _Rec.recording) return; // still starting: it carries on as a tap
+    if (!_pressStartedRec) {
+      _finishRecording(send: false); // Stop: into the tray
+    } else if (held) {
+      _cancelArmed ? _cancelRecording() : _finishRecording(send: true);
+    } else {
+      setState(() {}); // a tap: keeps recording, now with Cancel and Stop
+    }
+  }
+
+  Future<void> _beginRecording() async {
+    final s = _state!;
+    setState(() => _rec = _Rec.starting);
+    String? path;
+    try {
+      final why = await s.recorder.unavailable();
+      if (!mounted) return;
+      if (why != null) {
+        s.showError(why);
+        setState(() => _rec = _Rec.idle);
+        return;
+      }
+      path = s.newVoicePath();
+      await s.recorder.start(path);
+    } on Object catch (e) {
+      debugPrint('recording failed to start: $e');
+      if (path != null) s.discardVoice(path);
+      if (!mounted) return;
+      s.showError('Couldn’t start recording.');
+      setState(() => _rec = _Rec.idle);
+      return;
+    }
+    if (!mounted) {
+      await s.recorder.cancel();
+      s.discardVoice(path);
+      return;
+    }
+    Haptics.arm();
+    _recPath = path;
+    _recStart = clock.now();
+    _recLevelSub = s.recorder.level.listen((v) {
+      if (mounted) setState(() => _recLevel = v);
+    }, onError: (Object _) {});
+    _recTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      final elapsed = clock.now().difference(_recStart!);
+      if (elapsed >= AppState.maxVoiceMessage) {
+        // As long as a voice message gets: it waits in the tray.
+        _micDown = false;
+        _finishRecording(send: false);
+      } else {
+        setState(() => _recElapsed = elapsed);
+      }
+    });
+    setState(() {
+      _rec = _Rec.recording;
+      _recElapsed = Duration.zero;
+      _recLevel = 0;
+    });
+  }
+
+  String? _endRecording() {
+    _recTimer?.cancel();
+    _recLevelSub?.cancel();
+    final path = _recPath;
+    _recPath = null;
+    _micDown = false;
+    _cancelArmed = false;
+    if (mounted) setState(() => _rec = _Rec.idle);
+    return path;
+  }
+
+  Future<void> _finishRecording({required bool send}) async {
+    if (_rec != _Rec.recording) return;
+    final s = _state!;
+    final path = _endRecording();
+    if (path == null) return;
+    var ok = false;
+    try {
+      ok = await s.recorder.stop();
+    } on Object catch (e) {
+      debugPrint('recording failed to stop: $e');
+    }
+    if (!ok) {
+      s.discardVoice(path);
+      s.showError('Nothing was recorded.');
+    } else if (send) {
+      unawaited(s.sendFile(widget.convId, path));
+    } else {
+      s.addAttachments(widget.convId, [path]);
+    }
+    if (mounted) _focus.requestFocus();
+  }
+
+  Future<void> _cancelRecording() async {
+    if (_rec != _Rec.recording) return;
+    final s = _state!;
+    final path = _endRecording();
+    try {
+      await s.recorder.cancel();
+    } on Object catch (e) {
+      debugPrint('recording failed to cancel: $e');
+    }
+    if (path != null) s.discardVoice(path);
+    if (mounted) _focus.requestFocus();
+  }
+
+  void _saveDraft({bool notify = true}) {
+    _draftTimer?.cancel();
+    _state?.setDraftText(widget.convId, _ctrl.text, notify: notify);
   }
 
   void _onChanged() {
     setState(() {}); // toggles send button
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 500), _saveDraft);
     if (!widget.rcs) return; // typing indicators are RCS-only
     if (_ctrl.text.isEmpty) {
       _stopTyping();
@@ -1197,6 +1392,14 @@ class _ComposerState extends State<_Composer> {
   @override
   void dispose() {
     _typingTimer?.cancel();
+    _saveDraft(notify: false);
+    if (_recPath case final path?) {
+      // Left the chat mid-recording: it is dropped.
+      _recTimer?.cancel();
+      _recLevelSub?.cancel();
+      final s = _state!;
+      s.recorder.cancel().whenComplete(() => s.discardVoice(path)).ignore();
+    }
     _ctrl.dispose();
     _focus.dispose();
     super.dispose();
@@ -1207,8 +1410,10 @@ class _ComposerState extends State<_Composer> {
     final s = AppScope.of(context);
     final prefill = s.takeComposerPrefill(widget.convId);
     if (prefill != null) {
-      _ctrl.text = prefill;
-      _ctrl.selection = TextSelection.collapsed(offset: prefill.length);
+      // Added after what is already typed (a draft), never over it.
+      final text = _ctrl.text.trim().isEmpty ? prefill : '${_ctrl.text.trimRight()}\n$prefill';
+      _ctrl.text = text;
+      _ctrl.selection = TextSelection.collapsed(offset: text.length);
     }
     final reply = s.replyTo(widget.convId);
     final accent = widget.rcs ? KColors.rcsBlue : KColors.smsGreen;
@@ -1216,6 +1421,10 @@ class _ComposerState extends State<_Composer> {
     final canSend = (_ctrl.text.trim().isNotEmpty || attached.isNotEmpty) && !widget.readOnly;
     // Send Later carries text only.
     final canSchedule = canSend && attached.isEmpty;
+    // Nothing to send yet: the button records a voice message instead.
+    final showMic = _recording ||
+        (widget.rcs && !widget.readOnly && _ctrl.text.trim().isEmpty && attached.isEmpty);
+    final holding = _holding && _rec == _Rec.recording;
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
       child: Column(
@@ -1251,16 +1460,30 @@ class _ComposerState extends State<_Composer> {
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               GestureDetector(
-                key: const ValueKey('attach-button'),
-                onTap: widget.readOnly ? null : _attach,
+                key: ValueKey(_recording ? 'record-cancel' : 'attach-button'),
+                onTap: _recording ? _cancelRecording : (widget.readOnly ? null : _attach),
                 child: Container(
                   width: 32,
                   height: 32,
                   margin: const EdgeInsets.only(right: 8),
                   decoration: BoxDecoration(color: KColors.incomingBubble.resolveFrom(context), shape: BoxShape.circle),
-                  child: Icon(CupertinoIcons.plus, size: 18, color: KColors.secondaryText.resolveFrom(context)),
+                  child: Icon(_recording ? CupertinoIcons.xmark : CupertinoIcons.plus,
+                      size: 18, color: KColors.secondaryText.resolveFrom(context)),
                 ),
               ),
+              if (_recording)
+                Expanded(
+                  child: _RecordingBar(
+                    elapsed: _recElapsed,
+                    level: _recLevel,
+                    hint: _rec == _Rec.starting
+                        ? 'Starting…'
+                        : !holding
+                            ? ''
+                            : (_cancelArmed ? 'Release to cancel' : 'Release to send · slide away to cancel'),
+                  ),
+                )
+              else
               Expanded(
                 child: Focus(
                   onKeyEvent: (node, event) {
@@ -1341,6 +1564,38 @@ class _ComposerState extends State<_Composer> {
                 ),
               ),
               const SizedBox(width: 8),
+              if (showMic)
+                // A Listener, not a tap recognizer: the press, its length and
+                // where it is let go all matter. It stays in place while
+                // recording, so the press that started it is followed through.
+                Listener(
+                  key: const ValueKey('mic-button'),
+                  behavior: HitTestBehavior.opaque,
+                  onPointerDown: _micPointerDown,
+                  onPointerMove: _micPointerMove,
+                  onPointerUp: _micPointerUp,
+                  onPointerCancel: _micPointerUp,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    width: 32,
+                    height: 32,
+                    transform: Matrix4.diagonal3Values(holding ? 1.25 : 1, holding ? 1.25 : 1, 1),
+                    transformAlignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: !_recording
+                          ? KColors.incomingBubble.resolveFrom(context)
+                          : (_cancelArmed ? KColors.secondaryText.resolveFrom(context) : const Color(0xFFFF453A)),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      // Recording from a tap: this is Stop.
+                      _rec == _Rec.recording && !_micDown ? CupertinoIcons.stop_fill : CupertinoIcons.mic_fill,
+                      size: _rec == _Rec.recording && !_micDown ? 14 : 18,
+                      color: _recording ? const Color(0xFFFFFFFF) : KColors.secondaryText.resolveFrom(context),
+                    ),
+                  ),
+                )
+              else
               GestureDetector(
                 key: const ValueKey('send-button'),
                 onTap: canSend ? _send : null,
@@ -1359,6 +1614,53 @@ class _ComposerState extends State<_Composer> {
                 ),
               ),
             ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+enum _Rec { idle, starting, recording }
+
+/// What the message box shows while a voice message is being recorded: a
+/// red dot that follows the loudness, the time, and what letting go will do.
+class _RecordingBar extends StatelessWidget {
+  const _RecordingBar({required this.elapsed, required this.level, required this.hint});
+  final Duration elapsed;
+  final double level;
+  final String hint;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey('recording-bar'),
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: KColors.composerFill.resolveFrom(context),
+        border: Border.all(color: KColors.separator.resolveFrom(context)),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 16,
+            child: Center(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 120),
+                width: 8 + 8 * level,
+                height: 8 + 8 * level,
+                decoration: const BoxDecoration(color: Color(0xFFFF453A), shape: BoxShape.circle),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(clipTime(elapsed),
+              style: KText.body(context).copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(hint, maxLines: 1, overflow: TextOverflow.ellipsis, style: KText.secondary(context, size: 12)),
           ),
         ],
       ),
@@ -1401,7 +1703,7 @@ class _AttachmentChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = AppScope.of(context);
-    final media = Media.local('draft-${path.hashCode}', path);
+    final media = Media.local(AppState.draftMediaId(path), path);
     final secondary = KColors.secondaryText.resolveFrom(context);
     Widget fileTile(IconData icon) => Padding(
       padding: const EdgeInsets.all(6),
@@ -1440,6 +1742,19 @@ class _AttachmentChip extends StatelessWidget {
           ),
           const Center(child: Icon(CupertinoIcons.play_fill, color: Color(0xFFFFFFFF), size: 22)),
         ],
+      );
+    } else if (media.isAudio) {
+      // Tap to hear it before sending.
+      body = ListenableBuilder(
+        listenable: s.audio,
+        builder: (context, _) => GestureDetector(
+          key: const ValueKey('attachment-play'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () => s.audio.toggle(media.id, path),
+          child: fileTile(s.audio.isCurrent(media.id) && s.audio.playing
+              ? CupertinoIcons.pause_fill
+              : CupertinoIcons.play_fill),
+        ),
       );
     } else {
       body = fileTile(CupertinoIcons.doc);

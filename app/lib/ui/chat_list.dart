@@ -13,7 +13,7 @@ import 'settings_page.dart';
 import 'swipe_actions.dart';
 import 'theme.dart';
 
-/// Sidebar: iMessage pinned-bubble grid above the swipeable conversation list.
+/// Sidebar: pinned-bubble grid above the swipeable conversation list.
 class ChatList extends StatefulWidget {
   const ChatList({super.key, required this.onOpen, this.folder, this.compact = false});
   final ValueChanged<String> onOpen;
@@ -556,7 +556,14 @@ class _ChatRow extends StatelessWidget {
     final typing = s.isTyping(conv.id);
     final fg = selected ? const Color(0xFFFFFFFF) : null;
     final secondary = selected ? const Color(0xDDFFFFFF) : KColors.secondaryText.resolveFrom(context);
-    final preview = typing ? 'typing…' : (conv.previewFromMe ? 'You: ${conv.preview}' : conv.preview);
+    // Unsent text or attachments show in place of the last message, except
+    // in the open chat, where the composer shows them.
+    final draft = selected ? null : s.draftPreview(conv.id);
+    final preview = typing
+        ? 'typing…'
+        : draft != null
+            ? 'Draft: $draft'
+            : (conv.previewFromMe ? 'You: ${conv.preview}' : conv.preview);
     final bg = KColors.sidebar.resolveFrom(context);
 
     final st = s.settings;
@@ -650,7 +657,7 @@ class _ChatRow extends StatelessWidget {
   }
 }
 
-/// iMessage pinned conversations: large avatar bubbles in a 3-column grid.
+/// Pinned conversations: large avatar bubbles in a 3-column grid.
 /// Drag a pin onto another to reorder; right-click for the menu.
 class PinnedGrid extends StatelessWidget {
   const PinnedGrid({super.key, required this.pins, required this.onOpen});
@@ -762,7 +769,7 @@ class _PinBubble extends StatelessWidget {
                       ),
                     ),
                   ),
-                // iMessage shows the latest unread/typing as a small bubble over the pin.
+                // The latest unread/typing shows as a small bubble over the pin.
                 if (typing || unread)
                   Positioned(
                     top: -8,

@@ -59,6 +59,31 @@ type SIM struct {
 
 type Settings struct {
 	SIMs []SIM `json:"sims,omitempty"`
+	// The phone's RCS chat settings (Google Messages → RCS chats). They can
+	// be read but not changed from here. HasRCS is false if the phone sent none.
+	HasRCS               bool `json:"hasRcs"`
+	RCSEnabled           bool `json:"rcsEnabled"`
+	SendReadReceipts     bool `json:"sendReadReceipts"`
+	ShowTypingIndicators bool `json:"showTypingIndicators"`
+}
+
+func convertSettings(evt *gmproto.Settings) *Settings {
+	s := &Settings{}
+	for _, sc := range evt.GetSIMCards() {
+		s.SIMs = append(s.SIMs, SIM{
+			Number:    sc.GetSIMParticipant().GetID(),
+			Carrier:   sc.GetSIMData().GetCarrierName(),
+			SIMNumber: sc.GetSIMData().GetSIMPayload().GetSIMNumber(),
+			ColorHex:  sc.GetSIMData().GetColorHex(),
+		})
+	}
+	if rcs := evt.GetRCSSettings(); rcs != nil {
+		s.HasRCS = true
+		s.RCSEnabled = rcs.GetIsEnabled()
+		s.SendReadReceipts = rcs.GetSendReadReceipts()
+		s.ShowTypingIndicators = rcs.GetShowTypingIndicators()
+	}
+	return s
 }
 
 // Event is everything the core pushes up to the UI.
@@ -171,15 +196,20 @@ func (c *Core) newLibgmClient(ad *libgm.AuthData) *libgm.Client {
 
 // HasSession reports whether a paired session exists on disk.
 func (c *Core) HasSession() bool {
-	_, err := c.Store.Load()
-	return err == nil
+	// A session that is there but can't be read right now (keyring locked)
+	// still counts: the app must not offer to pair over it.
+	return c.Store.Exists()
 }
 
 // Connect loads the saved session and starts the long-poll. ctx governs the
 // lifetime of the long-poll connection, so pass a long-lived context.
 func (c *Core) Connect(ctx context.Context) error {
 	ad, err := c.Store.Load()
-	if err != nil {
+	if errors.Is(err, ErrSessionKey) {
+		// The file is there but nothing can read it any more.
+		c.setState(StateReauthRequired, err.Error())
+		return err
+	} else if err != nil {
 		return err
 	}
 	cli := c.newLibgmClient(ad)
@@ -274,8 +304,13 @@ func (c *Core) tryReauth(ctx, connCtx context.Context, ad *libgm.AuthData, cooki
 		return false
 	}
 	c.mu.Lock()
+	old := c.cli
 	c.cli = cli
 	c.mu.Unlock()
+	if old != nil {
+		// The signed-out client would otherwise keep polling beside the new one.
+		old.Disconnect()
+	}
 	if err := cli.Connect(connCtx); err != nil {
 		c.Log.Warn().Err(err).Msg("Re-auth: connect failed; full pairing")
 		return false
@@ -332,13 +367,21 @@ func (c *Core) saveSession() {
 	c.emit(Event{Kind: EvSessionSaved})
 }
 
-func (c *Core) classifyFatal(err error) {
-	if errors.Is(err, events.ErrRequestedEntityNotFound) || errors.Is(err, libgm.ErrNoCookies) {
-		c.setState(StateReauthRequired, err.Error())
-		return
+// isReauthError reports whether err means Google no longer accepts this
+// session (signed out, cookies expired, pairing removed), so only signing in
+// again helps. Anything else is worth retrying.
+func isReauthError(err error) bool {
+	if errors.Is(err, events.ErrRequestedEntityNotFound) || errors.Is(err, libgm.ErrNoCookies) ||
+		errors.Is(err, events.ErrInvalidCredentials) {
+		return true
 	}
 	var httpErr events.HTTPError
-	if errors.As(err, &httpErr) && (httpErr.Resp != nil && (httpErr.Resp.StatusCode == 401 || httpErr.Resp.StatusCode == 403)) {
+	return errors.As(err, &httpErr) && httpErr.Resp != nil &&
+		(httpErr.Resp.StatusCode == 401 || httpErr.Resp.StatusCode == 403)
+}
+
+func (c *Core) classifyFatal(err error) {
+	if isReauthError(err) {
 		c.setState(StateReauthRequired, err.Error())
 		return
 	}
@@ -430,16 +473,7 @@ func (c *Core) handleEvent(raw any) {
 			Typing:         evt.GetType() == gmproto.TypingTypes_STARTED_TYPING,
 		}})
 	case *gmproto.Settings:
-		s := &Settings{}
-		for _, sc := range evt.GetSIMCards() {
-			s.SIMs = append(s.SIMs, SIM{
-				Number:    sc.GetSIMParticipant().GetID(),
-				Carrier:   sc.GetSIMData().GetCarrierName(),
-				SIMNumber: sc.GetSIMData().GetSIMPayload().GetSIMNumber(),
-				ColorHex:  sc.GetSIMData().GetColorHex(),
-			})
-		}
-		c.emit(Event{Kind: EvSettings, Settings: s})
+		c.emit(Event{Kind: EvSettings, Settings: convertSettings(evt)})
 	case *events.AccountChange:
 		c.Log.Info().Any("evt", evt).Msg("Account change")
 	default:

@@ -60,6 +60,24 @@ void main() {
       expect(type(SentenceCapitalizer(), '', '3 apples'), '3 apples');
     });
 
+    test('fast typing: an update from before the capital reached the text field keeps both letters', () {
+      TextEditingValue at(String t) => TextEditingValue(text: t, selection: TextSelection.collapsed(offset: t.length));
+      final c = SentenceCapitalizer();
+      var v = c.formatEditUpdate(at(''), at('d'));
+      expect(v.text, 'D');
+      // The next keys arrive while the platform still shows "d".
+      v = c.formatEditUpdate(v, at('de'));
+      expect(v.text, 'De');
+      v = c.formatEditUpdate(v, at('des'));
+      expect(v.text, 'Des');
+      // Caught up: typing goes on as usual, and later sentences capitalize.
+      expect(type(c, v.text, 'k. ok'), 'Desk. Ok');
+      // The same at a later sentence start.
+      v = c.formatEditUpdate(at('Hi. '), at('Hi. y'));
+      expect(v.text, 'Hi. Y');
+      expect(c.formatEditUpdate(v, at('Hi. yo')).text, 'Hi. Yo');
+    });
+
     test('backspacing the capital and retyping keeps it lowercase', () {
       final c = SentenceCapitalizer();
       var v = const TextEditingValue(text: '');

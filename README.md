@@ -1,7 +1,15 @@
 # kMessage
 
-iMessage-style client for Google Messages on Linux, Windows and Android.
+![kMessage on Linux: chat list with pinned conversations, and an open group chat](docs/screenshot.png)
+
+*Screenshot with made-up demo data.*
+
+A desktop and phone client for Google Messages on Linux, Windows and Android.
 It speaks the Messages-for-Web protocol directly via [libgm](https://github.com/mautrix/gmessages/tree/main/pkg/libgm).
+
+**Unofficial.** kMessage is not made by, affiliated with or endorsed by Google. It signs in with
+your Google account the way messages.google.com does; Google can change the protocol or the
+sign-in at any time, which can break kMessage until it is updated. Use it at your own risk.
 
 ```
 core/            Go module "kcore": stable wrapper around libgm
@@ -53,7 +61,8 @@ go build -o bin/kcli ./cmd/kcli
 
 Requires Flutter (installed at `~/.local/flutter`; add `$HOME/.local/flutter/bin` to PATH) and
 `libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev` (WebKitGTK for the sign-in window) and
-`libmpv-dev` (video playback). The
+`libmpv-dev` (video and audio playback). Recording voice messages also needs `pulseaudio-utils`
+and `ffmpeg` at run time. The
 Linux CMake build compiles the Go core automatically.
 
 **Signing in**: on first launch (or when Google signs you out) click **Sign in with Google**. A
@@ -67,6 +76,22 @@ browser.
 cd app
 flutter run -d linux          # or: flutter build linux --release
 ```
+
+**Where the sign-in is kept**: `session.json` in the data folder holds the pairing keys and your
+Google cookies, so whoever can read it can read and send your messages. It is encrypted
+(AES-256-GCM) with a key the operating system keeps: the desktop keyring on Linux (Secret
+Service: GNOME Keyring, KWallet) and Windows (Credential Manager), and the Android Keystore on
+phones (the key is in `session.key`, wrapped by a Keystore key that never leaves the device).
+The file stays a file because it is rewritten on every connect and is bigger than some keyrings
+take. An older plain `session.json` is encrypted the next time it is saved; kcli uses the same
+key. Settings → Account → **Sign-in storage** shows which it is.
+- **No keyring on the computer** (a bare window manager, a server): the session stays a plain
+  file only your user can read (mode 0600), as before, and kMessage says so once.
+- **Keyring locked or not running**, with an encrypted session: kMessage reports a connection
+  problem and leaves the file alone; it never overwrites a session it can't read. Unlock the
+  keyring and restart.
+- **Key gone** (keyring wiped, app data restored to another phone): the session can't be read,
+  and kMessage asks you to sign in again.
 
 The app uses the same data dir as kcli (`~/.local/share/kmessage`), so it reuses the kcli pairing.
 Set `KMESSAGE_DATA_DIR=/some/dir` to run with a separate (unpaired) state.
@@ -83,15 +108,20 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Message | swipe right | reply (RCS chats only; SMS/MMS can't carry replies) |
 | Thread | swipe left | reveal timestamps |
 | Message | double-click, or hover → 🙂 | tapback (❤️ 👍 👎 😂 😮 🤔) |
-| Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Open/Copy Link · Delete for Me |
+| Message | right-click / long-press | tapbacks · Reply (RCS) · Copy · Open/Copy Link · Forward… · Delete for Me |
+| Message | right-click / long-press → **Forward…** | "Forward to…": pick a chat; the message's text goes to its message box and its pictures, videos and files to its thumbnails (after any draft already there). Nothing is sent until you press Send, so you can add a comment first |
 | Message marked **Not Delivered** | click / tap it | Try Again · Copy · Delete. It stays (also after a restart) until you pick one; Try Again sends it as a new message |
 | Video in a message | click / tap ▶ | downloads it and plays full screen (Space play/pause · Esc or swipe down closes) |
+| Audio in a message (a voice message, a song) | click / tap ▶ | downloads it and plays in the bubble; click or drag along the bar to jump. One clip plays at a time. A format kMessage can't play shows **Open in another app** |
+| Composer, RCS chat, nothing typed or attached | click / tap the microphone | records a voice message: ✕ cancels, ■ stops and puts the clip with the thumbnails (▶ there plays it back), and it goes with Send |
+| Composer, RCS chat, nothing typed or attached | hold the microphone | records while held and **sends when you let go**; slide away from the button (it turns grey) and let go to cancel. A press shorter than half a second is a tap, so it never sends by itself |
 | Link in a message | click / tap | opens in your browser (emails open your mail app) |
 | Composer | `+` | attach photos, videos or files: they wait as thumbnails above the text box (scroll sideways, ✕ removes one) and go with Send |
 | Open chat (desktop) | drag files, or a picture from a web page, onto it | "Drop to attach": they join the thumbnails above the text box |
 | Composer | `Ctrl+V` (desktop), or **Paste** in the text menu | copied files or a copied picture (a screenshot, "Copy image") join the thumbnails; text pastes as text |
 | Composer (Android) | pick a picture, GIF or sticker in the keyboard, or a picture in its clipboard | joins the thumbnails |
-| Another Android app | **Share** → kMessage | "Send to…": pick a chat; the files go to its thumbnails and text to its message box. Nothing is sent until you press Send |
+| Composer | type or attach, then leave the chat or close kMessage | the draft waits in that chat (text and thumbnails, also after a restart) and its row in the list shows **Draft: …** until you send or clear it. Drafts stay on this device |
+| Another Android app | **Share** → kMessage | "Send to…": pick a chat; the files go to its thumbnails and text to its message box. Nothing is sent until you press Send. Archived chats aren't listed but are found by typing in the search box (the same in "Forward to…") |
 | Chat, compose, Archived (phone layout) | swipe in from the left edge, or right anywhere in a thread except on an RCS bubble (that replies), or Android's back gesture | the page slides away with your finger over the one beneath (let go early to stay) |
 | Chat list (phone layout) | pull down | reveal the search field |
 
@@ -102,6 +132,13 @@ tapbacks.
 Capitalization: each sentence starts with a capital letter (Settings → Capitalize sentences). On
 Android the keyboard starts in Shift, as other apps do. On desktop the first letter is capitalized as
 you type it; to keep it lowercase, press Backspace and type it again.
+
+Voice messages are AAC (`.m4a`), mono, about 360 KB a minute, and stop at 5 minutes (the clip
+then waits with the thumbnails). The microphone only shows in RCS chats: in an SMS chat a clip
+would go as an MMS, which carriers cap at about 1 MB; an audio file can still be attached there
+with `+`. On Linux recording needs `parecord`, `pactl` and `ffmpeg`
+(`sudo apt install pulseaudio-utils ffmpeg`); without them the button says so. Android asks for
+the microphone the first time. Leaving the chat while recording drops the recording.
 
 Swipes follow iOS: rows and bubbles settle with a spring, resist past their limits, and give a
 haptic tick (on phones) when a full swipe or a reply arms and again if you back off. Lists bounce
@@ -120,6 +157,12 @@ name. Sending opens the chat (or your existing chat with that person).
 Swipe actions are configurable in **Settings** (gear icon): Read/Unread, Pin, Hide Alerts, Archive,
 Delete, or None. Settings also has theme (system/light/dark), font, text size, notifications,
 Enter-to-send, capitalization, and typing-indicator options.
+
+**RCS chats** (Settings): shows the phone's own "Send read receipts" and "Show typing indicators"
+settings. They belong to Google Messages (Settings → RCS chats) and the protocol can only read
+them, so kMessage shows them and goes along with them: with typing indicators off on the phone,
+kMessage sends none either and its own switch is greyed out. Read receipts are sent by the phone
+when a chat is read, here or there, according to its setting.
 
 **Search** (Phase 3): Google Messages has no server-side search, so kMessage downloads your
 history from the phone in the background and indexes it locally (SQLite FTS5, prefix and
@@ -160,6 +203,10 @@ per data folder; launching it again brings back the running window.
 
 **Archived chats**: the archive-box button next to the gear opens the Archived view, which pages
 through the phone's whole archive folder (cached locally, so it opens instantly next time).
+Archiving is checked against the phone, and says so if the phone didn't do it. A chat archived
+somewhere else (Google Messages, another kMessage) whose update was missed leaves the inbox on
+the next refresh: when a chat the cache has in the inbox is missing from the phone's list
+though it is recent enough to be in it, kMessage re-reads the archive.
 Right-click or swipe a chat there to **Unarchive** it; archived rows always offer Unarchive on
 swipe-left, whatever the swipe settings. `‹` returns to Messages.
 
@@ -212,6 +259,13 @@ other every few seconds, each missing updates in between (late notifications, a 
   what it already has.
 - After taking the slot, kMessage reloads the chat list and the open chat and notifies for
   anything that arrived meanwhile. A scheduled message that comes due takes the slot too.
+- **"Sending…" doesn't wait for the phone's update.** The phone pushes "sent" and "delivered"
+  as updates, and a push can be late: measured on 2026-12-10, a message was sent and answered
+  within 2 seconds, and its update reached kMessage 2 minutes 44 seconds later, while every
+  request in between was answered at once. (A device that lost the slot gets no updates at
+  all.) So after the phone accepts a send, kMessage asks for the chat's newest messages 2, 5, 10
+  and 20 seconds later while the bubble still says "Sending…", then every 30 seconds for up to
+  10 minutes. Incoming messages still depend on the push.
 - `kcli` still takes the slot back by itself, so running it next to the app makes the two trade it.
 
 ## Windows
@@ -232,7 +286,9 @@ Flutter can't cross-compile a Windows app from Linux, so the app is built on the
 4. WebView2 Runtime is needed for the sign-in window (built into Windows 11).
 
 **Windows test checklist**: Sign in with Google pairs · notifications appear (and clicking opens
-the chat) · trackpad two-finger swipes on chat rows · tray icon + close-to-tray · Start on login
+the chat) · a voice message plays in its bubble, and the microphone records one (tap and hold) ·
+Settings → Account → Sign-in storage says "Encrypted, key in the system keyring" after the first
+start, and kMessage reconnects after a restart without pairing · trackpad two-finger swipes on chat rows · tray icon + close-to-tray · Start on login
 (check Task Manager → Startup apps) · search works after history download.
 
 ## Android
@@ -298,6 +354,41 @@ Notifications have inline **Reply** and **Mark as Read**. Replayed messages newe
 one seen notify once each, even across restarts. Data lives in the app's private storage.
 
 **History download** runs only on Wi-Fi while charging; Settings shows why it is waiting.
+
+**Signed out by Google** (the Google sign-in expired, or the pairing was removed in Google
+Messages): kMessage shows one notification ("kMessage was signed out"), and the window shows
+**Signed out of Google Messages** with the Sign in button. Signing in again with the same account
+reconnects without the emoji step; chats, drafts, and unsent and scheduled messages are kept, and
+anything that arrived meanwhile is fetched and notified. A message that didn't go out stays on
+**Not Delivered** for Try Again (it isn't resent by itself), and scheduled messages more than
+10 minutes overdue wait for Send Now / Discard. While signed out on Android, kMessage stops
+waking for Google Messages' notifications and leaves them alone, so you still see new messages
+there. The same applies on a computer, where the notification brings up the window; the sign-in
+window never opens by itself. (Debug builds have Settings → Account → Simulate sign-out to try
+this; restarting kMessage undoes it.)
+
+**Startup time** (measured 2026-12-10 on a Galaxy Z Fold5, profile build, Wi-Fi, 151k cached
+messages; four cold starts each; times from the start of the app's code):
+
+| | Before | After |
+|---|---|---|
+| Tap to first frame (Android's own launch time) | 380–490 ms | 460–500 ms (unchanged) |
+| Chats on screen (from the cache) | 110–130 ms | 110–130 ms |
+| Connected | 310–430 ms | 340–430 ms |
+| Newest chats current | 4.0–4.2 s | 2.0–2.4 s |
+| Whole chat list (150) current | 4.0–4.2 s | 4.3–5.2 s |
+| Background wake-up: connected → caught up and notified | not measured (it waited for one full list, about 3 s) | 0.84 s (one sample) |
+
+The phone answers a list of 20 chats in about 1.1 s and of 150 in about 3.2 s, and that round
+trip was the whole wait: the app's own start (cache, state, first frame) takes about 0.12 s. So
+after connecting kMessage asks for the newest 25 chats alongside the full list and shows them as
+soon as they are back; a catch-up (wake-up, or coming back to the app) notifies from the short
+list, fetches the unread chats at the same time instead of one after another, and lets the full
+list follow. Two callers wanting the same list share one request (a background start used to
+ask twice). The full list now finishes a little later, since the phone answers the short one
+first. libgm itself waits about 3 s after connecting before it takes Google's active slot; that
+is unchanged. Lines starting `kmessage-timing:` in logcat (tag `flutter`) give these times on
+any build. `kcore.log` is cut back to its last 2 MB when it passes 10 MB.
 
 **Not yet confirmed on a real device**: the wake-up path (2) in practice — a test message sent to
 yourself didn't produce a Google Messages notification, so it hasn't fired yet (logcat tag
@@ -388,8 +479,30 @@ Add `-loglevel debug` before the command to see libgm internals, or `-json` for 
   Google → kMessage pin sync works. To build it, capture the request messages.google.com sends
   when pinning (libgm's `manualdecrypt` tool), then add a `setPinned` call in `core/messaging.go`
   and replace the `TODO(pin-write)` in `AppState.togglePin`.
+  A lead, not confirmed: in the update request the status field has the same number (12) as in
+  the conversation itself, so the request may reuse the conversation's field numbers, which
+  would make field 26 the pin flag. A capture would settle it.
+- **Hide Alerts may not reach the phone.** Archive and Unarchive used to set the conversation's
+  status field; the phone answered "success" and did nothing (it says "success" to anything).
+  They now send what messages.google.com sends, read from its script: just the conversation and
+  an action number (4 archive, 3 unarchive), and kMessage reads the conversation back to check.
+  Mute (`SetMuted`) still sets a field the same old way and can't be checked, since the phone
+  doesn't report mute state, so it probably has no effect on the phone; kMessage's own Hide
+  Alerts (no notifications here) works regardless. The web client's other action numbers seen:
+  2 unblock, 7 block, 8 block and report, 17 rename group; 9, 11–14, 18, 20 and 21 unidentified.
 - **Desktop app memory is above the 150 MB target**: ~332 MB RSS (~228 MB PSS) for a release
   build with the full 150k-message cache, flat while history downloads. Measured breakdown
   (`/proc/<pid>/smaps`, NVIDIA GPU): ~100 MB NVIDIA driver, ~46 MB Mesa/LLVM, ~13 MB Flutter
   engine, ~11 MB WebKitGTK (sign-in plugin), ~10 MB Go core code; the Dart heap is only ~25 MB.
   So roughly 90 MB is kMessage itself and the rest is fixed graphics/library cost. Accepted.
+
+## License
+
+kMessage is licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0).
+
+It builds on [libgm](https://github.com/mautrix/gmessages/tree/main/pkg/libgm) from
+[mautrix-gmessages](https://github.com/mautrix/gmessages) by Tulir Asokan and contributors, also
+AGPL-3.0. The released APK, Linux tarball and `kcore.dll` include that code, so anyone who
+redistributes them, changed or not, must offer the corresponding source under the same license.
+
+"Google Messages" is a trademark of Google LLC; it is used here only to say what kMessage works with.

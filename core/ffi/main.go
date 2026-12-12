@@ -20,7 +20,9 @@ import "C"
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -88,12 +90,18 @@ func kcore_init(cDataDir, cLevel *C.char) *C.char {
 	if err != nil || C.GoString(cLevel) == "" {
 		lvl = zerolog.InfoLevel
 	}
+	// Over 10 MB (a few weeks of debug logging): keep the last 2 MB.
+	_ = kcore.TrimLog(filepath.Join(dataDir, "kcore.log"), 10<<20, 2<<20)
 	logFile, err := os.OpenFile(filepath.Join(dataDir, "kcore.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return cjson(response{Error: err.Error()})
 	}
 	log := zerolog.New(logFile).Level(lvl).With().Timestamp().Logger()
 	core = kcore.New(dataDir, log)
+	// Desktop: the session file is encrypted with a key in the system
+	// keyring. (Nil on Android, where the app hands over a key unwrapped by
+	// the Android Keystore with "sessionKey" before it connects.)
+	core.Store.Keys = kcore.OSKeySource(dataDir)
 	core.OnEvent(func(e kcore.Event) { push(e) })
 	bgCtx, bgCancel = context.WithCancel(context.Background())
 	return cjson(response{OK: true, Result: map[string]any{"hasSession": core.HasSession(), "dataDir": dataDir}})
@@ -144,6 +152,8 @@ type params struct {
 	Text      string          `json:"text"`
 	Path      string          `json:"path"`
 	Caption   string          `json:"caption"`
+	Mime      string          `json:"mime"`
+	Key       string          `json:"key"`
 	ReplyToID string          `json:"replyToId"`
 	TmpID     string          `json:"tmpId"`
 	Emoji     string          `json:"emoji"`
@@ -187,7 +197,17 @@ func dispatch(method string, raw json.RawMessage) (any, error) {
 	}
 	switch method {
 	case "state":
-		return map[string]any{"state": core.State(), "hasSession": core.HasSession()}, nil
+		return map[string]any{
+			"state": core.State(), "hasSession": core.HasSession(), "sessionStorage": core.Store.Storage(),
+		}, nil
+
+	case "sessionKey":
+		key, err := base64.StdEncoding.DecodeString(p.Key)
+		if err != nil || len(key) != 32 {
+			return nil, errors.New("session key must be 32 bytes, base64")
+		}
+		core.Store.Keys = kcore.StaticKey(key)
+		return nil, nil
 
 	case "connect":
 		// The long-poll lives on bgCtx, not a per-call timeout.
@@ -290,7 +310,8 @@ func dispatch(method string, raw json.RawMessage) (any, error) {
 	case "sendFile":
 		ctx, cancel := callCtx(5 * time.Minute)
 		defer cancel()
-		tmp, err := core.SendFile(ctx, p.ConvID, p.Path, p.Caption, kcore.SendOptions{ReplyToID: p.ReplyToID, TmpID: p.TmpID})
+		tmp, err := core.SendFile(ctx, p.ConvID, p.Path, p.Caption,
+			kcore.SendOptions{ReplyToID: p.ReplyToID, TmpID: p.TmpID, MIME: p.Mime})
 		return map[string]string{"tmpId": tmp}, err
 
 	case "react":

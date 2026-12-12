@@ -8,12 +8,15 @@ import 'package:path/path.dart' as p;
 import '../core_bridge/kcore.dart';
 import '../data/db.dart';
 import '../data/models.dart';
+import '../services/audio_playback.dart';
 import '../services/avatars.dart';
 import '../services/backfill.dart';
 import '../services/device_conditions.dart';
 import '../services/notifications.dart';
 import '../services/session_policy.dart';
+import '../services/timing.dart';
 import '../services/video_frame.dart';
+import '../services/voice_recorder.dart';
 import 'settings.dart';
 
 enum ConnState {
@@ -49,7 +52,13 @@ class Thread {
 
   void upsert(Message m) {
     // Replace an optimistic bubble once the phone echoes the real message.
-    if (m.tmpId.isNotEmpty) messages.removeWhere((x) => x.isLocal && x.tmpId == m.tmpId);
+    if (m.tmpId.isNotEmpty) {
+      final local = messages.where((x) => x.isLocal && x.tmpId == m.tmpId).firstOrNull;
+      if (local != null) {
+        messages.remove(local);
+        m = Message.keepLocalFiles(m, local);
+      }
+    }
     final i = messages.indexWhere((x) => x.id == m.id);
     if (i >= 0) {
       messages[i] = Message.keepMedia(m, messages[i]);
@@ -92,7 +101,11 @@ class AppState extends ChangeNotifier {
     _localUnread.addAll(_loadList('local_unread'));
     _muted.addAll(_loadList('muted'));
     settings = Settings.fromJson(db.getKv('settings'));
+    _loadDrafts();
     _cleanDrafts();
+    if (db.getKv('phone_rcs') case final saved?) {
+      applyPhoneSettings(jsonDecode(saved) as Map<String, dynamic>, save: false);
+    }
     avatars = AvatarCache(
       core: core,
       db: db,
@@ -111,6 +124,26 @@ class AppState extends ChangeNotifier {
 
   /// Contact and group photos.
   late final AvatarCache avatars;
+
+  /// The in-chat audio player (voice messages, audio files).
+  final audio = AudioPlayback();
+
+  /// Records voice messages; swapped out in tests.
+  VoiceRecorder recorder = SystemVoiceRecorder();
+
+  /// Longest voice message; recording stops there.
+  static const maxVoiceMessage = Duration(minutes: 5);
+
+  /// Where the next voice message is recorded: its own folder under
+  /// [draftsDir], like other content that isn't a file yet.
+  String newVoicePath() {
+    final dir = Directory(p.join(draftsDir, '${DateTime.now().microsecondsSinceEpoch}-${_draftSeq++}'))
+      ..createSync(recursive: true);
+    return p.join(dir.path, 'Voice message.m4a');
+  }
+
+  /// A recording that was cancelled or came out empty.
+  void discardVoice(String path) => _deleteDraftFile(path);
 
   /// Background history download for search (Phase 3).
   late final BackfillWorker backfill;
@@ -162,7 +195,7 @@ class AppState extends ChangeNotifier {
   // ------------------------------------------------- local-only state (Phase 2)
   // Google's protocol can't set pins or mark unread, so these live locally.
 
-  static const maxPins = 9; // same limit as iMessage
+  static const maxPins = 9; // three rows of the pinned grid
   final List<String> _pins = []; // display order (device-local)
   /// Pins made in kMessage that Google doesn't know about (pin can't be
   /// written to the phone yet), so a Google sync must not remove them.
@@ -318,7 +351,7 @@ class AppState extends ChangeNotifier {
     });
   }
 
-  /// iMessage's swipe-right: toggles read/unread. "Unread" is local-only.
+  /// Swipe right on a row: toggles read/unread. "Unread" is local-only.
   void toggleRead(String id) {
     final c = _convs[id];
     if (c == null) return;
@@ -386,7 +419,12 @@ class AppState extends ChangeNotifier {
     try {
       await core.call('setArchived', {'convId': id, 'archived': archived});
       final c = _convs[id];
-      if (c != null) _convs[id] = Conversation({...c.json, 'archived': archived});
+      if (c != null) {
+        // Saved here, not left to the phone's update: if that is missed, the
+        // chat would be back in its old folder after a restart.
+        final moved = _convs[id] = Conversation({...c.json, 'archived': archived});
+        db.upsertConversations([moved]);
+      }
       if (archived && selectedId == id && !showArchived) selectedId = null;
       notifyListeners();
     } on KcoreException catch (e) {
@@ -469,9 +507,12 @@ class AppState extends ChangeNotifier {
       await core.call(file.isEmpty ? 'sendText' : 'sendFile', {
         'convId': convId,
         if (file.isEmpty) 'text': pending.text else 'path': file,
+        // The type the bubble shows, so the core doesn't guess another.
+        if (pending.media.firstOrNull?.mimeType case final mime? when file.isNotEmpty) 'mime': mime,
         'replyToId': pending.replyToId,
         'tmpId': pending.tmpId,
       });
+      unawaited(_followUpSend(convId, pending.tmpId));
       return true;
     } on KcoreException catch (e) {
       final t = _threadFor(convId);
@@ -530,13 +571,90 @@ class AppState extends ChangeNotifier {
     for (final p in paths) {
       if (!list.contains(p)) list.add(p);
     }
+    _saveDrafts();
     notifyListeners();
   }
 
   void removeAttachment(String convId, String path) {
     _attachments[convId]?.remove(path);
+    if (_attachments[convId]?.isEmpty ?? false) _attachments.remove(convId);
+    audio.stop(draftMediaId(path)); // a clip being previewed
     _deleteDraftFile(path);
+    _saveDrafts();
     notifyListeners();
+  }
+
+  /// The ID a queued attachment's tile (and the player) knows it by.
+  static String draftMediaId(String path) => 'draft-${path.hashCode}';
+
+  // Text typed in a chat's composer but not sent. With [_attachments] it is
+  // the chat's draft, kept (kv 'drafts') across chat switches and restarts.
+  final Map<String, String> _draftText = {};
+
+  String draftText(String convId) => _draftText[convId] ?? '';
+
+  /// Whether [convId] has unsent text or attachments waiting.
+  bool hasDraft(String convId) => _draftText.containsKey(convId) || _attachments.containsKey(convId);
+
+  /// The chat row's preview for a draft, or null without one.
+  String? draftPreview(String convId) {
+    final text = _draftText[convId]?.trim().replaceAll(RegExp(r'\s+'), ' ') ?? '';
+    if (text.isNotEmpty) return text;
+    final n = _attachments[convId]?.length ?? 0;
+    if (n == 0) return null;
+    return n == 1 ? '1 attachment' : '$n attachments';
+  }
+
+  /// The composer reports its text (a moment after typing stops, and when it
+  /// goes away). [notify] is off while the composer is being disposed.
+  void setDraftText(String convId, String text, {bool notify = true}) {
+    if (text.trim().isEmpty) text = '';
+    if (draftText(convId) == text) return;
+    text.isEmpty ? _draftText.remove(convId) : _draftText[convId] = text;
+    _saveDrafts();
+    if (notify) {
+      notifyListeners();
+    } else {
+      // The chat list still needs to show it, once the tree is unlocked.
+      scheduleMicrotask(() {
+        if (!_disposed) notifyListeners();
+      });
+    }
+  }
+
+  bool _disposed = false;
+
+  void _saveDrafts() {
+    final ids = {..._draftText.keys, ..._attachments.keys};
+    db.setKv(
+        'drafts',
+        jsonEncode({
+          for (final id in ids)
+            id: {
+              'text': ?_draftText[id],
+              if (_attachments[id] case final f? when f.isNotEmpty) 'files': f,
+            }
+        }));
+  }
+
+  void _loadDrafts() {
+    final raw = db.getKv('drafts');
+    if (raw == null) return;
+    try {
+      for (final e in (jsonDecode(raw) as Map<String, dynamic>).entries) {
+        final d = e.value as Map<String, dynamic>;
+        final text = d['text'] as String? ?? '';
+        if (text.isNotEmpty) _draftText[e.key] = text;
+        // A file deleted or moved since then is dropped from the draft.
+        final files = [
+          for (final f in d['files'] as List? ?? const [])
+            if (File(f as String).existsSync()) f
+        ];
+        if (files.isNotEmpty) _attachments[e.key] = files;
+      }
+    } on Object catch (e) {
+      debugPrint('drafts unreadable: $e');
+    }
   }
 
   /// Where content that isn't a file yet (pasted, dropped from a browser,
@@ -637,7 +755,8 @@ class AppState extends ChangeNotifier {
   void _cleanDrafts() {
     final keep = {
       for (final m in db.outbox())
-        for (final x in m.media) x.localPath
+        for (final x in m.media) x.localPath,
+      for (final files in _attachments.values) ...files,
     };
     final dir = Directory(draftsDir);
     if (!dir.existsSync()) return;
@@ -658,6 +777,41 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Forward: fetches the message's files and offers the chat picker, as for
+  /// content shared from another app. False (with a message) if a file
+  /// couldn't be fetched.
+  Future<bool> prepareForward(Message m) async {
+    final paths = <String>[];
+    for (final media in m.media) {
+      final cached = await mediaFile(media);
+      if (cached == null || !File(cached).existsSync()) {
+        _error('Couldn’t download the attachment to forward it.');
+        return false;
+      }
+      paths.add(_namedCopy(media, cached));
+    }
+    setPendingShare(ShareDraft(paths: paths, text: m.text, title: 'Forward to…'));
+    return pendingShare != null;
+  }
+
+  /// The cache names files by ID; a forwarded file goes out under its own
+  /// name, with an extension that says what it is.
+  String _namedCopy(Media media, String cached) {
+    var name = media.name.split(RegExp(r'[/\\]')).last.trim();
+    if (name.isEmpty) return cached;
+    final kind = media.mimeType.split('/').first;
+    if (mimeForName(name).split('/').first != kind && extensionForMime(media.mimeType) != 'bin') {
+      name = '$name.${extensionForMime(media.mimeType)}';
+    }
+    try {
+      final dir = Directory(p.join(draftsDir, '${DateTime.now().microsecondsSinceEpoch}-${_draftSeq++}'))
+        ..createSync(recursive: true);
+      return File(cached).copySync(p.join(dir.path, name)).path;
+    } on FileSystemException catch (_) {
+      return cached;
+    }
+  }
+
   /// Puts the shared content into [convId]'s composer and opens the chat.
   Future<void> shareTo(String convId) async {
     final share = pendingShare;
@@ -673,6 +827,8 @@ class AppState extends ChangeNotifier {
   /// bubble shows at once; files upload one at a time so they arrive in order.
   Future<void> sendDraft(String convId, String text) async {
     final files = _attachments.remove(convId) ?? const <String>[];
+    _draftText.remove(convId);
+    _saveDrafts();
     // A reply quotes with the first thing sent.
     final reply = files.isEmpty ? '' : (_replyTo.remove(convId)?.id ?? '');
     final pending = [
@@ -717,7 +873,10 @@ class AppState extends ChangeNotifier {
     if (media.localPath.isNotEmpty) return Future.value(media.localPath);
     if (media.id.isEmpty) return Future.value(null);
     return _mediaFiles.putIfAbsent(media.id, () async {
-      final ext = media.mimeType.split('/').last.split(';').first.replaceAll(RegExp(r'[^a-z0-9]'), '');
+      var ext = media.mimeType.split('/').last.split(';').first.replaceAll(RegExp(r'[^a-z0-9]'), '');
+      // Audio is named for what it is: "audio/mp4" saved as .mp4 would be
+      // taken for a video when it is played or sent on.
+      if (media.isAudio && extensionForMime(media.mimeType) != 'bin') ext = extensionForMime(media.mimeType);
       final safeId = media.id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
       final path = '$dataDir/media/$safeId.${ext.isEmpty ? 'bin' : ext}';
       if (File(path).existsSync()) return path;
@@ -879,8 +1038,8 @@ class AppState extends ChangeNotifier {
       var total = 0;
       do {
         final res = await core.call('listConversationsPage',
-            {'folder': f == SidebarFolder.spam ? 'spam' : 'archive', 'count': pageSize, 'cursor': ?cursor})
-            as Map<String, dynamic>;
+            {'folder': f == SidebarFolder.spam ? 'spam' : 'archive', 'count': pageSize, 'cursor': ?cursor});
+        if (res is! Map<String, dynamic>) break;
         final convs = [
           for (final c in (res['conversations'] as List?) ?? const []) Conversation(c as Map<String, dynamic>)
         ];
@@ -952,24 +1111,73 @@ class AppState extends ChangeNotifier {
       _error(e);
       return;
     }
+    unawaited(_checkSessionStorage());
     // Refresh the conversation list once the session is active.
     unawaited(_refreshWhenConnected());
   }
 
-  Future<void> _refreshWhenConnected() async {
-    for (var i = 0; i < 90 && conn != ConnState.connected; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
+  /// How the session (the Google sign-in) is kept on this device: 'keyring'
+  /// (encrypted with a key held by the system keyring or Android Keystore),
+  /// 'file' (a plain file only this user can read), or '' if not known yet.
+  String sessionStorage = '';
+
+  static final plainSessionWarning = Platform.isAndroid
+      ? 'The Android Keystore couldn’t be used, so your Google sign-in is kept in a plain file in '
+          'kMessage’s private storage.'
+      : 'This computer has no keyring, so your Google sign-in is kept in a plain file that only your '
+          'user account can read. Install a keyring (GNOME Keyring or KWallet) to have it encrypted.';
+
+  Future<void> _checkSessionStorage() async {
+    try {
+      final st = await core.call('state');
+      if (st is! Map) return;
+      sessionStorage = st['sessionStorage'] as String? ?? '';
+    } on KcoreException catch (_) {
+      return;
     }
-    if (conn == ConnState.connected) {
-      await refreshConversations();
+    // Said once: there is nothing to do about it inside kMessage.
+    if (sessionStorage == 'file' && db.getKv('plain_session_warned') == null) {
+      db.setKv('plain_session_warned', '1');
+      _error(plainSessionWarning);
+    }
+    notifyListeners();
+  }
+
+  Future<void> _refreshWhenConnected() async {
+    for (var i = 0; i < 450 && conn != ConnState.connected && !_disposed; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (conn == ConnState.connected && !_disposed) {
+      // The newest chats too: the phone answers a short list in about a
+      // second, the full one in about three. Both are asked for at once.
+      final recent = refreshConversations(count: recentChats);
+      final all = refreshConversations();
+      await recent;
+      timingMark('recent chats refreshed');
+      await all;
+      timingMark('chats refreshed');
       _maybeStartBackfill();
       unawaited(refreshContacts());
     }
   }
 
-  Future<void> refreshConversations() async {
+  /// How many of the newest chats the quick refresh asks for.
+  static const recentChats = 25;
+
+  final Map<int, Future<void>> _listing = {};
+
+  /// Reloads the newest [count] inbox chats from the phone. Callers asking
+  /// for the same list while one is on its way share it (a background start
+  /// asks from both the connect and the catch-up).
+  Future<void> refreshConversations({int count = 150}) =>
+      _listing[count] ??= _refreshConversations(count).whenComplete(() {
+        _listing.remove(count); // (not returned: whenComplete would wait on it)
+      });
+
+  Future<void> _refreshConversations(int count) async {
     try {
-      final res = await core.call('listConversations', {'count': 150}) as List?;
+      final res = await core.call('listConversations', {'count': count}) as List?;
+      if (_disposed) return;
       final convs = [for (final c in res ?? const []) Conversation(c as Map<String, dynamic>)];
       for (final c in convs) {
         _dismissIfRead(c, wasUnread: _convs[c.id]?.unread ?? false);
@@ -977,10 +1185,31 @@ class AppState extends ChangeNotifier {
       }
       db.upsertConversations(convs);
       mergeGooglePins(convs);
+      _checkLeftInbox(convs);
       notifyListeners();
     } on KcoreException catch (e) {
       _error(e);
     }
+  }
+
+  final Set<String> _leftInboxChecked = {};
+
+  /// A chat the cache has in the inbox, recent enough to be in the list the
+  /// phone just sent, but missing from it: it was archived somewhere else
+  /// (Google Messages, another kMessage) and the update never got here.
+  /// Reading the archive puts it where it belongs.
+  void _checkLeftInbox(List<Conversation> listed) {
+    if (listed.length < 2) return;
+    final ids = {for (final c in listed) c.id};
+    final oldest = listed.map((c) => c.lastMessageAt).reduce((a, b) => a.isBefore(b) ? a : b);
+    final gone = [
+      for (final c in _convs.values)
+        if (!c.archived && !c.blocked && !c.deleted && !ids.contains(c.id) && c.lastMessageAt.isAfter(oldest)) c.id
+    ];
+    // Once per chat and run: one that was deleted on the phone stays missing.
+    if (gone.every(_leftInboxChecked.contains)) return;
+    _leftInboxChecked.addAll(gone);
+    unawaited(refreshArchive());
   }
 
   Future<void> pair(String cookiesJson) => _pair(_decodeJson(cookiesJson));
@@ -989,16 +1218,65 @@ class AppState extends ChangeNotifier {
   /// passed straight to the core and not kept here.
   Future<void> pairWithCookies(Map<String, String> cookies) => _pair(cookies);
 
+  /// Google ended this device's session (signed out, cookies expired, the
+  /// pairing removed on the phone), as opposed to never having paired. The
+  /// pairing screen then says so. Everything local is kept: chats, drafts,
+  /// unsent and scheduled messages.
+  bool signedOut = false;
+
+  /// Tells the user once per sign-out; swapped out in tests.
+  @visibleForTesting
+  Future<void> Function() notifySignedOut = Notifier.instance.showSignedOut;
+  @visibleForTesting
+  Future<void> Function() dismissSignedOut = Notifier.instance.dismissSignedOut;
+
+  /// Present while signed out. Android's notification listener reads it too
+  /// (GmListener.paired), so it stops waking kMessage for every message and
+  /// leaves Google Messages' own notifications alone until you sign in again.
+  File get _signedOutMarker => File(p.join(dataDir, 'needs_reauth'));
+
+  void _onSignedOut() {
+    signedOut = true;
+    if (_signedOutMarker.existsSync()) return; // already told (an earlier run)
+    try {
+      _signedOutMarker.createSync(recursive: true);
+    } on FileSystemException catch (e) {
+      debugPrint('sign-out marker: $e');
+    }
+    notifySignedOut();
+  }
+
+  void _clearSignedOut() {
+    final wasOut = signedOut || _signedOutMarker.existsSync();
+    signedOut = false;
+    if (!wasOut) return;
+    try {
+      if (_signedOutMarker.existsSync()) _signedOutMarker.deleteSync();
+    } on FileSystemException catch (e) {
+      debugPrint('sign-out marker: $e');
+    }
+    dismissSignedOut();
+  }
+
+  /// Debug builds only (Settings → Account): acts as if Google had just
+  /// signed this device out, to try the recovery without losing the session.
+  void simulateSignOut() =>
+      _onEvent({'kind': 'state', 'state': 'reauth_required', 'detail': 'simulated sign-out'});
+
   Future<void> _pair(Object? cookies) async {
     pairEmoji = null;
     lastError = null;
     notifyListeners();
     try {
       await core.call('pair', {'cookies': cookies});
+      final again = signedOut;
       hasSession = true;
+      unawaited(_checkSessionStorage());
       pairEmoji = null;
+      _clearSignedOut();
       notifyListeners();
-      unawaited(_refreshWhenConnected());
+      // Signed in again: also notify for what arrived while signed out.
+      unawaited(_refreshWhenConnected().then((_) => again ? catchUp() : null));
     } on KcoreException catch (e) {
       pairEmoji = null;
       _error(e);
@@ -1069,22 +1347,31 @@ class AppState extends ChangeNotifier {
   Future<void> _catchUp() async {
     if (!hasSession || conn != ConnState.connected) return;
     final mark = _notifyMark;
-    await refreshConversations();
+    // What arrived is at the top of the list: the short list is enough to
+    // notify from, and comes back sooner. The full one follows.
+    await refreshConversations(count: recentChats);
+    unawaited(refreshConversations());
     final open = selectedId;
     final missed = <Message>[];
     final behind = [
       for (final c in _convs.values)
         if (c.unread && c.lastMessageAt.isAfter(mark) && !c.archived && !c.blocked) c
     ]..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
-    for (final c in behind.take(8)) {
-      if (c.id == open) continue; // fetched below
-      try {
-        final page = await core.call('fetchMessages', {'convId': c.id, 'count': 10}) as Map<String, dynamic>;
-        missed.addAll([for (final m in (page['messages'] as List? ?? const [])) Message(m as Map<String, dynamic>)]);
-      } on KcoreException catch (e) {
-        debugPrint('catch-up fetch failed: $e');
-      }
-    }
+    // All at once: each is its own round trip to the phone.
+    await Future.wait([
+      for (final c in behind.take(8))
+        if (c.id != open) // fetched below
+          () async {
+            try {
+              final page =
+                  await core.call('fetchMessages', {'convId': c.id, 'count': 10}) as Map<String, dynamic>;
+              missed.addAll(
+                  [for (final m in (page['messages'] as List? ?? const [])) Message(m as Map<String, dynamic>)]);
+            } on KcoreException catch (e) {
+              debugPrint('catch-up fetch failed: $e');
+            }
+          }()
+    ]);
     final t = open == null ? null : _threads[open];
     if (t != null) {
       await _fetchLatest(t);
@@ -1254,8 +1541,70 @@ class AppState extends ChangeNotifier {
   }
 
   void _startScheduler() {
-    _schedTimer ??= Timer.periodic(const Duration(seconds: 30), (_) => runScheduler());
+    _schedTimer ??= Timer.periodic(const Duration(seconds: 30), (_) {
+      runScheduler();
+      refreshUnconfirmed();
+    });
     unawaited(runScheduler());
+  }
+
+  // A send's "Sending…" is cleared by the phone's update ("sent",
+  // "delivered"). Those updates are pushed, and the push can be minutes late
+  // (measured: sent and answered within 2 s, update 2 min 44 s later, while
+  // requests in between were answered at once) or not come at all on a
+  // device that lost Google's active slot. A request is always answered. So
+  // kMessage asks: a few times right after a send, then every 30 s.
+
+  /// When to ask after a send the phone has accepted, while its bubble still
+  /// says "Sending…".
+  @visibleForTesting
+  List<Duration> sendFollowUps = const [
+    Duration(seconds: 2),
+    Duration(seconds: 5),
+    Duration(seconds: 10),
+    Duration(seconds: 20),
+  ];
+
+  bool _unconfirmed(String convId, String tmpId) =>
+      _threads[convId]?.messages.any((m) => m.tmpId == tmpId && (m.isLocal || m.isPending)) ?? false;
+
+  Future<void> _followUpSend(String convId, String tmpId) async {
+    // Runs with the scheduler: the app proper, connected at start.
+    if (_schedTimer == null) return;
+    var waited = Duration.zero;
+    for (final at in sendFollowUps) {
+      await Future<void>.delayed(at - waited);
+      waited = at;
+      if (_disposed || !_unconfirmed(convId, tmpId)) return;
+      final t = _threads[convId];
+      if (t != null) await _refetch(t);
+    }
+  }
+
+  Future<void> _refetch(Thread thread) async {
+    try {
+      final page = await core.call('fetchMessages', {'convId': thread.convId, 'count': 20});
+      if (page is! Map<String, dynamic> || _disposed) return;
+      _applyPage(thread, page, older: false);
+    } on KcoreException catch (e) {
+      debugPrint('unconfirmed-send refresh failed: $e');
+    }
+  }
+
+  /// The slower net under [_followUpSend]: every chat with a message of ours
+  /// still unconfirmed is fetched again (every 30 s, for up to 10 minutes
+  /// after the send).
+  Future<void> refreshUnconfirmed({DateTime? now}) async {
+    if (conn != ConnState.connected && conn != ConnState.browserInactive) return;
+    final t = now ?? DateTime.now();
+    for (final thread in _threads.values.toList()) {
+      final waiting = thread.messages.any((m) {
+        if (!m.fromMe || !m.isPending) return false;
+        final age = t.difference(m.timestamp);
+        return age > const Duration(seconds: 8) && age < const Duration(minutes: 10);
+      });
+      if (waiting) await _refetch(thread);
+    }
   }
 
   // ------------------------------------------------------------------ compose
@@ -1324,8 +1673,9 @@ class AppState extends ChangeNotifier {
     }
     if (conn != ConnState.connected) return;
     try {
-      final all = await core.call('listContacts') as List? ?? const [];
-      final top = await core.call('listTopContacts') as List? ?? const [];
+      final (allRes, topRes) = await (core.call('listContacts'), core.call('listTopContacts')).wait;
+      final all = allRes as List? ?? const [];
+      final top = topRes as List? ?? const [];
       _phoneContacts = [for (final c in all) Contact.fromJson(c as Map<String, dynamic>)];
       _topContacts = [for (final c in top) Contact.fromJson(c as Map<String, dynamic>)];
       db.setKv(
@@ -1471,8 +1821,30 @@ class AppState extends ChangeNotifier {
     return _deliver(pending);
   }
 
+  /// The phone's own RCS settings (Google Messages → RCS chats), as last
+  /// reported; null until it has reported them. They can't be changed from
+  /// here, so kMessage shows them and goes along with them.
+  bool? phoneReadReceipts;
+  bool? phoneTypingIndicators;
+
+  /// Takes the core's `settings` event (and the copy saved from last time).
+  void applyPhoneSettings(Map<String, dynamic> s, {bool save = true}) {
+    if (s['hasRcs'] != true) return;
+    final receipts = s['sendReadReceipts'] == true;
+    final typing = s['showTypingIndicators'] == true;
+    if (receipts == phoneReadReceipts && typing == phoneTypingIndicators) return;
+    phoneReadReceipts = receipts;
+    phoneTypingIndicators = typing;
+    if (save) {
+      db.setKv('phone_rcs',
+          jsonEncode({'hasRcs': true, 'sendReadReceipts': receipts, 'showTypingIndicators': typing}));
+    }
+    notifyListeners();
+  }
+
   void setTyping(String convId, bool typing) {
-    if (typing && !settings.sendTypingIndicators) return;
+    // Off here, or off on the phone (which then wouldn't show theirs either).
+    if (typing && (!settings.sendTypingIndicators || phoneTypingIndicators == false)) return;
     core.call('setTyping', {'convId': convId, 'typing': typing}).catchError((_) => null);
   }
 
@@ -1498,12 +1870,18 @@ class AppState extends ChangeNotifier {
         }
         // Reconnects (e.g. after the phone was offline) resume the backfill.
         if (was != ConnState.connected && conn == ConnState.connected) {
+          timingMark('connected');
           if (_convs.isNotEmpty) _maybeStartBackfill();
           avatars.resume();
           _runDeferred();
         }
         connDetail = e['detail'] as String? ?? '';
-        if (conn == ConnState.reauthRequired) hasSession = false;
+        if (conn == ConnState.reauthRequired) {
+          hasSession = false;
+          _onSignedOut();
+        } else if (conn == ConnState.connected) {
+          _clearSignedOut(); // also when it was re-paired some other way (kcli)
+        }
       case 'pair_emoji':
         pairEmoji = e['detail'] as String?;
       case 'conversation':
@@ -1525,6 +1903,9 @@ class AppState extends ChangeNotifier {
         final m = Message(e['message'] as Map<String, dynamic>);
         _onMessage(m);
         _maybeNotify(m, old: e['isOld'] == true);
+      case 'settings':
+        applyPhoneSettings(e['settings'] as Map<String, dynamic>? ?? const {});
+        return;
       case 'typing':
         final t = e['typing'] as Map<String, dynamic>;
         final id = t['conversationId'] as String;
@@ -1713,7 +2094,10 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _sub.cancel();
+    audio.dispose();
+    recorder.dispose();
     backfill.stop();
     avatars.dispose();
     _deferredTimer?.cancel();
@@ -1727,9 +2111,12 @@ class AppState extends ChangeNotifier {
 
 /// Content shared into kMessage from another app.
 class ShareDraft {
-  const ShareDraft({this.paths = const [], this.text = ''});
+  const ShareDraft({this.paths = const [], this.text = '', this.title = 'Send to…'});
   final List<String> paths;
   final String text;
+
+  /// The chat picker's heading ("Forward to…" for a forwarded message).
+  final String title;
   bool get isEmpty => paths.isEmpty && text.trim().isEmpty;
 }
 
