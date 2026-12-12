@@ -281,7 +281,7 @@ shows which applies.
   and kMessage asks you to sign in again.
 
 **Coming from 0.2.** The first start of 0.3 moves everything from the old `cache.db` into
-`kmessage.db` (a progress screen shows; a few seconds on a computer for 150,000 messages), checks the counts,
+`kmessage.db` (a progress screen shows; 3 to 5 seconds for 150,000 messages), checks the counts,
 and only then removes the old file. If anything goes wrong the old file is left untouched and
 kMessage offers to try again. Chats you had muted or marked unread in 0.2, which were kept on the
 device only, are sent to the phone once after the first connection.

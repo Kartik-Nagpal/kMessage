@@ -29,6 +29,10 @@ World _world() => World(chats: [
       ],
     });
 
+/// Text drawn on screen as text, not what a text field holds.
+Finder _shown(String text) => find.byWidgetPredicate(
+    (w) => (w is Text && (w.data == text || w.textSpan?.toPlainText() == text)) || (w is RichText && w.text.toPlainText() == text));
+
 void variantContract(String name, Widget Function(Startup) root) {
   Future<World> mount(WidgetTester t, Size size, {World? world, void Function(Startup)? before}) async {
     t.view.physicalSize = size;
@@ -116,7 +120,7 @@ void variantContract(String name, Widget Function(Startup) root) {
           await w.app.composers.of('a').send();
           await t.pumpAndSettle(const Duration(milliseconds: 100));
           expect(w.sent.map((m) => m.text), ['on my way']);
-          expect(find.text('on my way'), findsWidgets);
+          expect(_shown('on my way'), findsWidgets, reason: 'the message being sent is on screen (not only in the box it was typed in)');
         });
 
         testWidgets('a message that arrives shows in the open chat', (t) async {
