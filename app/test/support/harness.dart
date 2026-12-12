@@ -97,10 +97,14 @@ class FakeRecorder implements VoiceRecorder {
   bool result = true;
   String? path;
 
+  /// What was asked of it, in order: start, stop, cancel.
+  final log = <String>[];
+
   @override
   Future<String?> unavailable() async => unavailableBecause;
   @override
   Future<void> start(String path) async {
+    log.add('start');
     this.path = path;
     recording = true;
   }
@@ -109,12 +113,16 @@ class FakeRecorder implements VoiceRecorder {
   Stream<double> get level => const Stream.empty();
   @override
   Future<bool> stop() async {
+    log.add('stop');
     recording = false;
     return result;
   }
 
   @override
-  Future<void> cancel() async => recording = false;
+  Future<void> cancel() async {
+    log.add('cancel');
+    recording = false;
+  }
   @override
   Future<void> dispose() async {}
 }
