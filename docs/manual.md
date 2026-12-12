@@ -260,7 +260,7 @@ them alone, so you still see new messages there.
 | Platform | Folder |
 | --- | --- |
 | Linux | `~/.local/share/kmessage` |
-| Windows | `%APPDATA%\kmessage` |
+| Windows | `%APPDATA%\kMessage` |
 | Android | the app's private storage |
 
 It holds `kmessage.db` (chats, messages, the search index, drafts, messages waiting to be sent),

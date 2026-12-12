@@ -102,6 +102,10 @@ func main() {
 			fmt.Println("nothing to import: no cache.db here, or kmessage.db already exists")
 			break
 		}
+		if previousAppRunning(*dataDir) {
+			err = fmt.Errorf("a kMessage is running with %s: quit it first (the import removes the cache it is using)", *dataDir)
+			break
+		}
 		var rep *importer.Report
 		tenth := int64(-1)
 		rep, err = importer.Run(ctx, *dataDir, func(done, total int64) {

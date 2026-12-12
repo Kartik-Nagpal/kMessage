@@ -19,10 +19,7 @@ android {
 
     defaultConfig {
         applicationId = "com.knagpal.kmessage" // permanent: changing it makes a separate app
-        // rebuild-only (.next): installs beside the daily app while the rebuild
-        // is developed. Remove this line and the label override at cutover.
-        applicationIdSuffix = ".next"
-        manifestPlaceholders["appLabel"] = "kMessage Next"
+        manifestPlaceholders["appLabel"] = "kMessage"
         // The test app (KCORE_TAGS=kcoretest: a fake phone inside, nothing
         // can reach a person) is its own app, so it can never be mistaken
         // for, or installed over, one that talks to Google Messages.

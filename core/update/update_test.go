@@ -14,6 +14,7 @@ import (
 	"kmessage/core/update/updatetest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -176,6 +177,12 @@ func read(t *testing.T, path string) string {
 }
 
 func TestLinuxSwap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// The Linux install is replaced while its program is running, which
+		// Linux allows for a folder with open files and Windows doesn't
+		// (Windows has its own way: see swap_windows_test.go).
+		t.Skip("the Linux swap, on Linux")
+	}
 	dest := filepath.Join(t.TempDir(), "kmessage")
 	os.MkdirAll(filepath.Join(dest, "lib"), 0o755)
 	os.WriteFile(filepath.Join(dest, "kmessage"), []byte("old program"), 0o755)

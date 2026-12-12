@@ -149,7 +149,8 @@ func untar(tarball, dir string) error {
 			}
 		case tar.TypeSymlink:
 			// Only links that stay inside the app (libfoo.so -> libfoo.so.1).
-			if _, err := inside(filepath.Dir(path), h.Linkname); err != nil || filepath.IsAbs(h.Linkname) {
+			// (A tarball's paths use "/" wherever it is unpacked.)
+			if _, err := inside(filepath.Dir(path), h.Linkname); err != nil || filepath.IsAbs(h.Linkname) || strings.HasPrefix(h.Linkname, "/") {
 				return fmt.Errorf("the update contains a link out of its folder: %q", h.Name)
 			}
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

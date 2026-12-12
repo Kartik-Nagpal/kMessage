@@ -180,7 +180,7 @@ on a PC with `install.ps1`).
 3. `cd app && flutter build windows --release -t lib/main_classic.dart --dart-define=KM_VARIANT=classic`
 4. WebView2 Runtime is needed for the sign-in window (built into Windows 11).
 
-Data lives in `%APPDATA%\kmessage`.
+Data lives in `%APPDATA%\kMessage`.
 
 ### Windows test checklist
 
@@ -191,7 +191,7 @@ Install and start:
 
 - [ ] Unzip, run `install.ps1`: kMessage appears in the Start menu and starts.
 - [ ] **Coming from 0.2**: the first start shows the import, the chats are all there afterwards,
-      and search finds an old message. `%APPDATA%\kmessage\cache.db` is gone,
+      and search finds an old message. `%APPDATA%\kMessage\cache.db` is gone,
       `kmessage.db` and `import-report.json` are there.
 - [ ] Fresh: Sign in with Google pairs.
 - [ ] Settings → Account → Sign-in storage says "Encrypted, key in the system keyring", and

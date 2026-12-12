@@ -85,17 +85,13 @@ if ((desktop)); then
     warn "core/bin/kcore.dll is behind core/ or uncommitted: run core/build-windows-dll.sh and commit it"
   fi
   if ((launch)); then
-    # rebuild-only (.next): the installed daily app has the same process name,
-    # so this branch never stops a running kMessage. Restore the restart
-    # (pkill -x kmessage, wait, start) at cutover.
-    if pgrep -x kmessage >/dev/null; then
-      warn "a kMessage is already running (the daily app?): not starting the rebuild beside it. Run $exe yourself."
-      launch=0
+    if pkill -x kmessage; then
+      say "Restarting kMessage"
+      for _ in $(seq 40); do pgrep -x kmessage >/dev/null || break; sleep 0.25; done
+      pkill -9 -x kmessage 2>/dev/null || true
     else
       say "Starting kMessage"
     fi
-  fi
-  if ((launch)); then
     # Run from a terminal without the desktop's display (ssh, an agent): borrow it.
     if [[ -z ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] && command -v systemctl >/dev/null; then
       while IFS='=' read -r k v; do

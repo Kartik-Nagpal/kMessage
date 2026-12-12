@@ -21,6 +21,7 @@ import (
 	"kmessage/core/api"
 	"kmessage/core/engine"
 	kcore "kmessage/core/gm"
+	"kmessage/core/importer"
 )
 
 var sessionDir = flag.String("session", "", "use the sign-in of the kMessage in this other data folder, without writing there. Meant for commands that only read from the phone (sync, list, history, raw, sniff).")
@@ -40,6 +41,13 @@ func startEngine(ctx context.Context, log zerolog.Logger, offline bool, history 
 		if err := os.MkdirAll(*dataDir, 0o700); err != nil {
 			return nil, err
 		}
+	}
+	// Opening the engine on a folder that still has the previous version's
+	// cache would move it into the new database and delete it. The app does
+	// that on its first start; a tool must never do it as a side effect, least
+	// of all under a previous version that is still running on the folder.
+	if !offline && importer.Needed(*dataDir) {
+		return nil, fmt.Errorf("%s has the previous version's data (cache.db), not moved over yet: start kMessage once, or run \"kcli import\" with kMessage closed; -data names another folder", *dataDir)
 	}
 	signIn := *dataDir
 	if *sessionDir != "" {
