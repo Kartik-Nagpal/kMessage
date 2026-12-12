@@ -17,8 +17,13 @@ import '../stores/app.dart';
 const hiddenArg = '--hidden';
 
 class DesktopShell {
-  DesktopShell._(this.app);
+  DesktopShell._(this.app, this.installed);
   final App app;
+
+  /// This copy is the user's kMessage, not the test build or a copy run on
+  /// a data folder of its own (KMESSAGE_DATA_DIR): only then may it make
+  /// itself the launcher's and the login item's kMessage.
+  final bool installed;
   Window? _window;
   TrayIcon? _tray;
   Menu? _menu;
@@ -29,9 +34,9 @@ class DesktopShell {
 
   /// Sets up the tray and window handling. With [startHidden] (launched at
   /// login) the window is hidden right away, if the tray is available.
-  static DesktopShell? init(App app, {bool startHidden = false}) {
+  static DesktopShell? init(App app, {bool startHidden = false, bool installed = true}) {
     if (!(Platform.isLinux || Platform.isWindows)) return null;
-    final shell = DesktopShell._(app);
+    final shell = DesktopShell._(app, installed);
     try {
       shell._setUpWindow();
       shell._setUpTray();
@@ -39,7 +44,7 @@ class DesktopShell {
       debugPrint('desktop shell unavailable: $e');
     }
     shell.applyStartOnLogin();
-    if (Platform.isLinux) installLinuxDesktopEntry();
+    if (Platform.isLinux && installed) installLinuxDesktopEntry();
     app.connection.addListener(shell._onState);
     shell._onState();
     if (startHidden && shell.trayShown && app.settings.value.keepInTray) shell.hide();
@@ -188,6 +193,7 @@ class DesktopShell {
 
   /// Adds or removes the login autostart entry to match the setting.
   void applyStartOnLogin() {
+    if (!installed) return;
     try {
       if (!LaunchAtLogin.isSupported()) return;
       final l = LaunchAtLogin.createWithIdAndDisplayName('kmessage', 'kMessage');

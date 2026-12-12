@@ -110,6 +110,13 @@ class ChatListStore extends ChangeNotifier {
     _run(engine.refreshFolder(on: f == Folder.spam));
   }
 
+  /// Makes a folder's stored chats available without asking the phone
+  /// (the chat picker searches the archive whether or not it was opened).
+  void loadStored(Folder f) {
+    if (f == Folder.inbox || !_open.add(f)) return;
+    refresh();
+  }
+
   void _run(Future<void> call) {
     call.catchError((Object e) => onError(e));
   }

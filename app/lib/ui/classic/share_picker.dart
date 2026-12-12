@@ -26,6 +26,16 @@ class _SharePickerState extends State<SharePicker> {
   String _query = '';
 
   @override
+  void initState() {
+    super.initState();
+    // Archived chats can be searched for here even if the Archived view was
+    // never opened. (After this frame: reading them tells the list's widgets.)
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) Scope.read(context).app.chats.loadStored(Folder.archive);
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final s = Scope.of(context);
     final share = s.pendingShare;

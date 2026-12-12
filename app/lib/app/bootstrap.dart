@@ -147,7 +147,9 @@ Future<void> _start(Startup startup, List<String> args) async {
     pump.ready();
     timingMark('notifications ready');
 
-    DesktopShell.init(app, startHidden: args.contains(hiddenArg));
+    DesktopShell.init(app,
+        startHidden: args.contains(hiddenArg),
+        installed: !startup.fake && !Platform.environment.containsKey('KMESSAGE_DATA_DIR'));
     if (!Platform.isAndroid) SingleInstance.listenForShow(dataDir, () => DesktopShell.instance?.show());
     if (Platform.isAndroid) {
       // The engine may start with no window (a background wake-up).
