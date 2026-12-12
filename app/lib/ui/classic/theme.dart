@@ -3,7 +3,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'dart:io';
 import 'dart:typed_data';
 
-import '../../stores/app.dart';
+import '../../app/app_scope.dart';
 
 /// The classic look's design tokens. Dynamic colors resolve for light/dark.
 abstract final class KColors {

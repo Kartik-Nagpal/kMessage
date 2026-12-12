@@ -3,7 +3,7 @@
 // docs/adding-a-ui.md) reads them and calls them, and that is all it needs.
 import 'dart:async';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/foundation.dart';
 
 import '../core_bridge/engine.dart';
 import 'chat_list.dart';
@@ -228,17 +228,4 @@ class App {
     nav.removeListener(_report);
     conditions.dispose();
   }
-}
-
-/// Makes the [App] available to the widgets below. It never changes, so
-/// depending on it rebuilds nothing: a widget listens to the store it shows.
-class AppScope extends InheritedWidget {
-  const AppScope({super.key, required this.app, required super.child});
-
-  final App app;
-
-  static App of(BuildContext context) => context.getInheritedWidgetOfExactType<AppScope>()!.app;
-
-  @override
-  bool updateShouldNotify(AppScope old) => old.app != app;
 }

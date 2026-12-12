@@ -14,10 +14,11 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import '../../services/audio_playback.dart';
 import '../../services/device_conditions.dart';
 import '../../services/voice_recorder.dart';
+import '../../app/app_scope.dart';
 import '../../stores/app.dart';
 
 // (ChatList is also the name of this UI's chat list widget.)
-export '../../stores/app.dart' hide AppScope, ChatList;
+export '../../stores/app.dart' hide ChatList;
 
 class _Conn extends InheritedNotifier<ConnectionStore> {
   const _Conn({required super.notifier, required super.child});
