@@ -321,8 +321,15 @@ func (e *Engine) freshen(ctx context.Context, fresh bool) bool {
 			return false
 		}
 	case reconnect:
+		// The new connection reports itself through the event queue, after
+		// Reconnect has returned. Until then the state still says
+		// "connected" (the old, dead one), and a catch-up started on that
+		// would be cut off when the queue catches up. So the old state is
+		// dropped here, and the wait below is for the new connection.
+		e.setConn(api.ConnConnecting)
 		if err := e.phone.Reconnect(e.ctx); err != nil {
 			e.log.Warn().Err(err).Msg("reconnect failed")
+			e.setConn(conn) // nothing new is coming: as it was
 			return false
 		}
 	}
