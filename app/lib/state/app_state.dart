@@ -195,7 +195,7 @@ class AppState extends ChangeNotifier {
   // ------------------------------------------------- local-only state (Phase 2)
   // Google's protocol can't set pins or mark unread, so these live locally.
 
-  static const maxPins = 9; // same limit as iMessage
+  static const maxPins = 9; // three rows of the pinned grid
   final List<String> _pins = []; // display order (device-local)
   /// Pins made in kMessage that Google doesn't know about (pin can't be
   /// written to the phone yet), so a Google sync must not remove them.
@@ -351,7 +351,7 @@ class AppState extends ChangeNotifier {
     });
   }
 
-  /// iMessage's swipe-right: toggles read/unread. "Unread" is local-only.
+  /// Swipe right on a row: toggles read/unread. "Unread" is local-only.
   void toggleRead(String id) {
     final c = _convs[id];
     if (c == null) return;

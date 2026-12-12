@@ -1,7 +1,15 @@
 # kMessage
 
-iMessage-style client for Google Messages on Linux, Windows and Android.
+![kMessage on Linux: chat list with pinned conversations, and an open group chat](docs/screenshot.png)
+
+*Screenshot with made-up demo data.*
+
+A desktop and phone client for Google Messages on Linux, Windows and Android.
 It speaks the Messages-for-Web protocol directly via [libgm](https://github.com/mautrix/gmessages/tree/main/pkg/libgm).
+
+**Unofficial.** kMessage is not made by, affiliated with or endorsed by Google. It signs in with
+your Google account the way messages.google.com does; Google can change the protocol or the
+sign-in at any time, which can break kMessage until it is updated. Use it at your own risk.
 
 ```
 core/            Go module "kcore": stable wrapper around libgm
@@ -487,3 +495,14 @@ Add `-loglevel debug` before the command to see libgm internals, or `-json` for 
   (`/proc/<pid>/smaps`, NVIDIA GPU): ~100 MB NVIDIA driver, ~46 MB Mesa/LLVM, ~13 MB Flutter
   engine, ~11 MB WebKitGTK (sign-in plugin), ~10 MB Go core code; the Dart heap is only ~25 MB.
   So roughly 90 MB is kMessage itself and the rest is fixed graphics/library cost. Accepted.
+
+## License
+
+kMessage is licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0).
+
+It builds on [libgm](https://github.com/mautrix/gmessages/tree/main/pkg/libgm) from
+[mautrix-gmessages](https://github.com/mautrix/gmessages) by Tulir Asokan and contributors, also
+AGPL-3.0. The released APK, Linux tarball and `kcore.dll` include that code, so anyone who
+redistributes them, changed or not, must offer the corresponding source under the same license.
+
+"Google Messages" is a trademark of Google LLC; it is used here only to say what kMessage works with.
