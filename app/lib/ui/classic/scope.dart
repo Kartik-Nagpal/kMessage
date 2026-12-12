@@ -280,6 +280,9 @@ class Scope {
   void discardFailed(Message m) => _run(engine.discardSend(messageId: m.id));
   void sendScheduledNow(Message m) => _run(engine.sendNow(messageId: m.id));
   void cancelScheduled(Message m) => _run(engine.discardSend(messageId: m.id));
-  void editScheduled(Message m) => _run(engine.editScheduled(messageId: m.id));
+  /// Back into the message box, after anything typed there (saved first, so
+  /// the engine adds to it instead of losing it).
+  void editScheduled(Message m) =>
+      _run(app.composers.of(m.convId).flush().then((_) => engine.editScheduled(messageId: m.id)));
   void setTyping(String convId, bool typing) => engine.setTyping(convId: convId, typing: typing).catchError((Object _) {});
 }

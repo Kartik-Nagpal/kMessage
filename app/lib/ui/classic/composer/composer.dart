@@ -343,10 +343,12 @@ class _ComposerState extends State<_Composer> {
     final s = Scope.of(context);
     final prefill = s.takeComposerPrefill(widget.convId);
     if (prefill != null) {
-      // Added after what is already typed (a draft), never over it.
-      final text = _ctrl.text.trim().isEmpty ? prefill : '${_ctrl.text.trimRight()}\n$prefill';
-      _ctrl.text = text;
-      _ctrl.selection = TextSelection.collapsed(offset: text.length);
+      // The whole draft as it is now: whoever put text into this chat (a
+      // share, a forward, Edit on a scheduled message) added it after what
+      // was already typed, which was saved first. So it replaces the box's
+      // text; adding it to the box would show the old text twice.
+      _ctrl.text = prefill;
+      _ctrl.selection = TextSelection.collapsed(offset: prefill.length);
     }
     final reply = s.replyTo(widget.convId);
     final accent = widget.rcs ? KColors.rcsBlue : KColors.smsGreen;

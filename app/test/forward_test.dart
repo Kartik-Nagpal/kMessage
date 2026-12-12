@@ -4,6 +4,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kmessage/ui/classic/conversation_view.dart';
+import 'package:kmessage/ui/classic/scope.dart' show ScopeHost;
 import 'package:kmessage/ui/classic/share_picker.dart';
 
 import 'support/harness.dart' hide ChatList;
@@ -60,7 +61,27 @@ void main() {
     await t.tap(find.byKey(const ValueKey('share-to-d')));
     await t.pumpAndSettle();
     expect(w.app.nav.selectedId, 'd');
-    expect(w.f.callsTo('setDraft').last['text'], allOf(contains('already typed'), contains('shared words')));
+    expect(w.f.callsTo('setDraft').last['text'], 'already typed\nshared words');
     expect(w.sent, isEmpty);
+  });
+
+  testWidgets('shared text shows once in the chat\'s message box, after what was typed there', (t) async {
+    for (final had in ['', 'already typed']) {
+      final w = world();
+      if (had.isNotEmpty) w.drafts['d'] = Draft(convId: 'd', text: had);
+      w.app.start();
+      addTearDown(w.app.dispose);
+      w.app.nav.setPendingShare(const ShareDraft(text: 'shared words'));
+      await w.app.shareTo('d');
+      await t.pumpWidget(ScopeHost(
+        app: w.app,
+        child: const CupertinoApp(home: CupertinoPageScaffold(child: ConversationView(convId: 'd'))),
+      ));
+      await soon(t);
+      final box = t.widget<CupertinoTextField>(find.byType(CupertinoTextField));
+      expect(box.controller!.text, had.isEmpty ? 'shared words' : 'already typed\nshared words');
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 2));
+    }
   });
 }
