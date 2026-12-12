@@ -20,7 +20,7 @@
 # Before each release, bump `version:` in app/pubspec.yaml: the name (0.1.0)
 # becomes the tag, and the build number after `+` must go up every release,
 # or Android refuses to install the update. Needs app/android/key.properties
-# (see README "Releases") and the GitHub CLI (`gh`), signed in.
+# (see docs/development.md) and the GitHub CLI (`gh`), signed in.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -61,7 +61,7 @@ done
 [[ -n $apksigner ]] || die "apksigner not found (Android SDK build-tools)"
 
 # --- what to release -----------------------------------------------------------
-[[ -f $app/android/key.properties ]] || die "app/android/key.properties missing: release builds would be debug-signed (see README \"Releases\")"
+[[ -f $app/android/key.properties ]] || die "app/android/key.properties missing: release builds would be debug-signed (see docs/development.md)"
 
 version_line="$(grep -m1 '^version:' "$app/pubspec.yaml" | awk '{print $2}')"
 name="${version_line%%+*}" code="${version_line#*+}"

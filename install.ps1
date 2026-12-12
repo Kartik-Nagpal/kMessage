@@ -5,13 +5,13 @@ Android phone (USB debugging on), then (re)starts it everywhere.
   .\install.ps1               desktop + all phones
   .\install.ps1 -Desktop      desktop only
   .\install.ps1 -Phones       phones only
-  .\install.ps1 -Release      release APK instead of debug (release key if set up, see README "Releases")
+  .\install.ps1 -Release      release APK instead of debug (release key if set up, see docs/development.md)
   .\install.ps1 -NoLaunch     install without (re)starting the app
   .\install.ps1 -Variant NAME  which UI to build (default: classic; see docs/adding-a-ui.md)
 
 If scripts are blocked: powershell -ExecutionPolicy Bypass -File .\install.ps1
 Needs Flutter on PATH; adb from PATH or the Android SDK (ANDROID_HOME, or
-%LOCALAPPDATA%\Android\Sdk). See README "Windows" for the Go core (kcore.dll).
+%LOCALAPPDATA%\Android\Sdk). See docs/development.md for the Go core (kcore.dll).
 #>
 param([switch]$Desktop, [switch]$Phones, [switch]$Release, [switch]$NoLaunch, [string]$Variant = 'classic')
 # Each UI variant has its own entry point (app/lib/main_<variant>.dart).

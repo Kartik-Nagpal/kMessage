@@ -265,7 +265,7 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
               ),
             const ConnBanner(),
             Expanded(
-              child: !s.hasSession
+              child: s.needsSignIn
                   ? const PairingScreen()
                   : LayoutBuilder(
                       builder: (c, box) => box.maxWidth < phoneLayoutWidth ? const PhoneView() : const _SplitView()),

@@ -17,6 +17,11 @@ class ConnectionStore extends ChangeNotifier {
   bool get hasSession => status.hasSession;
   bool get signedOut => status.signedOut;
 
+  /// There is nothing to show chats from the phone with until the user
+  /// signs in: never paired, or signed out by Google (the saved sign-in is
+  /// kept then, so signing in again with the same account needs no emoji).
+  bool get needsSignIn => !hasSession || signedOut;
+
   /// How the sign-in is kept: 'keyring', 'file' or ''.
   String get sessionStorage => status.sessionStorage;
   String get dataDir => status.dataDir;

@@ -147,7 +147,7 @@ Other differences from libgm:
 | A 3 s timer that fires late means the machine slept: the page reloads | inferred |
 | Phone clock offset is measured from reply timestamps and applied to times shown | inferred |
 
-Already known from kMessage itself (details and numbers are in `README.md`):
+Already known from kMessage itself (numbers are under "Measurements from 0.2" below):
 - One web client receives pushes at a time; a push can be minutes late while requests are answered
   at once (measured 2026-12-10: 2 min 44 s).
 - The phone reports no per-chat message total (`total=0`); an empty page after a full one can be a
@@ -208,22 +208,27 @@ currently ignores these alerts.
    register as web and three devices would stop competing.
 2. What an inactive client still receives.
 3. Whether kMessage drops pushed conversation updates that have no field 1. If it does, that
-   would explain the "chat archived elsewhere whose update was missed" case in the README.
+   would explain the "chat archived elsewhere whose update was missed" case. (0.3 takes the id
+   from field 31.1 when field 1 is empty, and keeps the pull check as the fallback.)
 4. A true network outage (connections killed), to see what the server replays.
 5. Whether field 6 ever exceeds 1.
 6. `RESEND_MESSAGE` (25) on a failed send.
 
-## What this means for the rebuild
+## What this meant for the 0.3 engine
+
+Written before the engine was rebuilt; all of it is now how `core/engine` works, except where
+marked.
 
 - **Mute becomes synced state**: actions 5/6 to write, field 7 to read. The current `setMuted`
-  request has no effect on the phone and goes. Builders and the reader are in `core/gm_actions.go`.
+  request has no effect on the phone and goes. Builders and the reader are in `core/gm/gm_actions.go`.
 - **Unread becomes synced state**: action 14 to write, field 6 to read, `MESSAGE_READ` to clear.
   The device-only unread flag goes.
 - **Pins** stay as planned: Google decides, the device keeps order and its own local pins.
 - **Resync** stays pull-based: list and fetch again. There is no cheaper request to copy.
 - **Slot loss can be detected on any reply** (field 9), without waiting for an alert that may be late.
 - **An inactive device may still be able to follow other clients' replies**, to be measured.
-- **Retry of a failed send** has its own request (25); worth trying before "send as a new message".
+- **Retry of a failed send** has its own request (25). *Not used*: it was only ever read from
+  the script, and the engine sends only requests that are confirmed. Try Again sends a new message.
 - **Deleted chats**: treat status 8 like deleted, and take a conversation's id from field 31.1
   when field 1 is empty. With that, "a chat deleted on the phone leaves the inbox" needs no extra
   request.
@@ -235,7 +240,7 @@ currently ignores these alerts.
 - **Show push throttling.** Alerts 22/24/27 could set a state the reconciler uses to poll while
   the phone is holding pushes back.
 - **Acknowledge sooner.** The web client acks in 0.5 s; libgm's 5 s batches may be part of why
-  pushes arrive late. Worth a measurement.
+  pushes arrive late. *Not measured yet.*
 
 ## Rebuild measurements (2026-12-11)
 
@@ -260,3 +265,58 @@ reorganised.
 | The engine on the imported cache (a copy), then a read-only sync on top | 774 inbox, 254 archived chats after import; chat-name and message search for a common word: 8 chats and the newest 200 messages in 36 ms; after syncing, 3 chats had left the inbox (found by the missing-from-the-list check) and the spam folder's 196 chats were known |
 | The engine's history download into an empty folder (`kcli sync -history`, the desktop's sign-in, reads only), first 25 minutes | 1,024 chats listed; 967 downloaded to their start; 43,329 messages in about 1,750 pages (around 70 pages a minute, 265 to 375 ms a page); no failed request, no skipped chat; the search index matched the messages and SQLite's integrity check passed |
 | Background wake-up on the Fold5 with the test app (fake phone inside), process freshly started with no screen | from the triggering notification to the Dart entry point 0.5 s; engine open 0.2 s; caught up, both missed messages announced and "drained" sent 0.55 s later: 1.3 s in all. The triggering notification was taken down only after kMessage's own was posted |
+| In-app update on the Fold5 (test app, two debug builds, a local update server) | found, downloaded (130 MB) and verified within 20 s of start; after one tap the system replaced the app in about 2 s **with no confirmation** (`USER_ACTION_NOT_REQUIRED` was honoured). The one-time "allow installs from kMessage" screen came first. Android closed the app; in one of the three runs where this was watched it reopened it by itself. The "package replaced" broadcast was seen dropped (`onApplicationCleanupLocked`: the system stopped the app a second time while delivering it), so the "kMessage was updated" notification is also posted when the notification listener restarts |
+
+## Measurements from 0.2
+
+Taken on the previous version (Dart engine, JSON-row cache) and kept as the baseline. They are
+about the phone and the network more than about kMessage, so they still hold.
+
+**History download** (real account, 2026-11-20):
+
+| | |
+| --- | --- |
+| First full download | 150,824 messages across 1,018 chats in 51 min (3,880 requests, no failures) |
+| Per request | about 350 ms median (560 ms max) for 50 messages, plus a 300 ms pause: 50–75 messages a second |
+| Restart catch-up | 25 s, 5 requests (only chats with new messages are fetched) |
+| Search speed | 3–22 ms per query (2+ characters) over 150,845 messages |
+| Open oldest hit | about 0.45 s for the oldest message in a 69,669-message chat |
+
+The phone reports no per-chat message total, so progress is counted in chats, and an empty page
+right after a full one is asked for once more before a chat is marked complete (a false "end of
+history" would cut search and scrollback short).
+
+**Startup** (Galaxy Z Fold5, profile build, Wi-Fi, 151k cached messages, 2026-12-10; four cold
+starts; times from the start of the app's code):
+
+| | |
+| --- | --- |
+| Tap to first frame (Android's own launch time) | 460–500 ms |
+| Chats on screen (from the cache) | 110–130 ms |
+| Connected | 340–430 ms |
+| Newest chats current | 2.0–2.4 s |
+| Whole chat list (150) current | 4.3–5.2 s |
+| Background wake-up: connected → caught up and notified | 0.84 s (one sample) |
+
+The phone answers a list of 20 chats in about 1.1 s and of 150 in about 3.2 s, and that round
+trip is the whole wait; hence the short list first. libgm itself waits about 3 s after
+connecting before it takes Google's active slot.
+
+**A late push** (2026-12-10): a message was sent and answered within 2 seconds, and its status
+update reached kMessage 2 minutes 44 seconds later, while every request in between was answered
+at once. Hence the status follow-ups at 2, 5, 10, 20 s and then every 30 s.
+
+**Desktop memory**: about 332 MB RSS (228 MB PSS) for a release build with the full cache, flat
+while history downloads. From `/proc/<pid>/smaps` with an NVIDIA GPU: about 100 MB NVIDIA
+driver, 46 MB Mesa/LLVM, 13 MB Flutter engine, 11 MB WebKitGTK (the sign-in plugin), 10 MB Go
+core code; the Dart heap is about 25 MB. Roughly 90 MB is kMessage itself.
+
+## Known gaps
+
+- **No way to pin from outside the phone.** The web client has no pin request. A lead, not
+  confirmed: in the update request the status field has the same number (12) as in the
+  conversation itself, so the request may reuse the conversation's field numbers, which would
+  make field 26 the pin flag. A capture of the phone's own traffic would settle it.
+- **Conversation actions seen but not identified**: see the table under "Conversation actions".
+- **Not yet confirmed on a real device**: whether Samsung's battery management closes the
+  background connection overnight.

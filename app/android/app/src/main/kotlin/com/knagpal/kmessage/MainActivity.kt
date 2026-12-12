@@ -3,6 +3,8 @@ package com.knagpal.kmessage
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputContentInfo
@@ -97,5 +99,21 @@ class MainActivity : FlutterActivity() {
 
     private companion object {
         const val SIGN_IN = 4201
+    }
+
+    // The user is looking at the app, so "kMessage was updated" has nothing
+    // to say. Waits a moment: right after an update the system can start
+    // this activity and stop it again at once.
+    private val seen = Handler(Looper.getMainLooper())
+    private val forgetUpdate = Runnable { Updater.forget(this) }
+
+    override fun onResume() {
+        super.onResume()
+        seen.postDelayed(forgetUpdate, 2000)
+    }
+
+    override fun onPause() {
+        seen.removeCallbacks(forgetUpdate)
+        super.onPause()
     }
 }

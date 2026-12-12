@@ -20,6 +20,7 @@ import java.io.File
 class GmListener : NotificationListenerService() {
     override fun onListenerConnected() {
         instance = this
+        Updater.announce(this)
         // Android keeps an enabled listener's process running, so start
         // kMessage here (after a reboot or update) and keep its live
         // connection; Google Messages' notifications then only cover gaps.

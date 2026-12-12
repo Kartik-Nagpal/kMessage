@@ -100,6 +100,7 @@ class Scope {
   ConnState get conn => _conn.conn;
   bool get hasSession => _conn.hasSession;
   bool get signedOut => _conn.signedOut;
+  bool get needsSignIn => _conn.needsSignIn;
   String get sessionStorage => _conn.sessionStorage;
   String get dataDir => _conn.dataDir;
   String? get pairEmoji => _conn.pairEmoji;

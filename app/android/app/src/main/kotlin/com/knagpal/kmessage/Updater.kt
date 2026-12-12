@@ -1,5 +1,8 @@
 package com.knagpal.kmessage
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -72,6 +75,9 @@ object Updater {
                 val status = Intent(context, UpdateReceiver::class.java).setAction(ACTION)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                // Remembered so the new version can say it is ready: Android
+                // closes the app to replace it and doesn't open it again.
+                prefs(context).edit().putLong(PENDING, mine.longVersionCode).commit()
                 session.commit(PendingIntent.getBroadcast(context, id, status, flags).intentSender)
             }
             ""
@@ -79,6 +85,64 @@ object Updater {
             Log.w(TAG, "install failed", e)
             "The update couldn’t be installed (${e.message})."
         }
+    }
+
+    private const val PENDING = "update_pending"
+    private const val CHANNEL = "updates"
+    private const val NOTE = 0x6b6d75
+
+    private fun prefs(context: Context) = context.getSharedPreferences("kmessage_update", Context.MODE_PRIVATE)
+
+    /**
+     * Nothing to announce: the update didn't happen, or the user has the
+     * app open and can see for themselves.
+     */
+    fun forget(context: Context) {
+        prefs(context).edit().remove(PENDING).apply()
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTE)
+    }
+
+    /**
+     * Called whenever the app's process comes up without a window (the
+     * "package replaced" broadcast, the notification listener starting).
+     * If this is the first start after an update made from inside
+     * kMessage, posts "kMessage was updated", which opens the app: Android
+     * closes the app to replace it, and an app may not open its own window
+     * from the background. The broadcast alone isn't enough: on a Galaxy
+     * Fold5 (Android 17) it was dropped when the system stopped the app a
+     * second time during the replacement.
+     */
+    fun announce(context: Context) {
+        val p = prefs(context)
+        val from = runCatching { p.getLong(PENDING, -1) }.getOrDefault(-1)
+        if (from < 0) return
+        @Suppress("DEPRECATION")
+        val now = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+        if (now <= from) return // not replaced (yet); a failure clears the mark
+        p.edit().remove(PENDING).apply()
+        val open = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT)
+            )
+            Notification.Builder(context, CHANNEL)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(context)
+        }
+        val n = builder
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("kMessage was updated")
+            .setContentText("Tap to open.")
+            .setAutoCancel(true)
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    context, 0, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+            )
+            .build()
+        runCatching { nm.notify(NOTE, n) }
     }
 
     /**
@@ -98,6 +162,10 @@ object Updater {
 /** Hears how an update went; shows the system's confirmation when it wants one. */
 class UpdateReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            Updater.announce(context)
+            return
+        }
         if (intent.action != Updater.ACTION) return
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
@@ -105,11 +173,14 @@ class UpdateReceiver : BroadcastReceiver() {
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
                 runCatching { context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             }
-            PackageInstaller.STATUS_SUCCESS -> Log.i("kmessage-update", "updated")
-            else -> Log.w(
-                "kmessage-update",
-                "update not installed: status=$status ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}"
-            )
+            PackageInstaller.STATUS_SUCCESS -> Updater.announce(context)
+            else -> {
+                Updater.forget(context)
+                Log.w(
+                    "kmessage-update",
+                    "update not installed: status=$status ${intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}"
+                )
+            }
         }
     }
 }

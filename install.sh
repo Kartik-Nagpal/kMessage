@@ -5,12 +5,12 @@
 #   ./install.sh               desktop + all phones
 #   ./install.sh --desktop     desktop only
 #   ./install.sh --phones      phones only
-#   ./install.sh --release     release APK instead of debug (release key if set up, see README "Releases")
+#   ./install.sh --release     release APK instead of debug (release key if set up, see docs/development.md)
 #   ./install.sh --no-launch   install without (re)starting the app
 #   ./install.sh --variant=NAME  which UI to build (default: classic; see docs/adding-a-ui.md)
 #
 # Finds Flutter and the Android SDK on PATH, or at ~/.local/flutter and
-# ~/.local/android (see README "Android" for the toolchain).
+# ~/.local/android (see docs/development.md for the toolchain).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

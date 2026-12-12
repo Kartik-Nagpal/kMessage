@@ -24,7 +24,7 @@ import (
 )
 
 var (
-	dataDir  = flag.String("data", kcore.DefaultDataDir(), "data directory (session, backfill output)")
+	dataDir  = flag.String("data", kcore.DefaultDataDir(), "data folder (sign-in, database)")
 	logLevel = flag.String("loglevel", "warn", "libgm/core log level: trace|debug|info|warn|error")
 	asJSON   = flag.Bool("json", false, "print raw JSON instead of human-readable output")
 )
