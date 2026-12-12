@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"kmessage/core/api"
@@ -75,7 +76,10 @@ func (e *Engine) checkForUpdate(ctx context.Context, _ api.None) (api.UpdateInfo
 	err := e.once("update", func() error {
 		info, _ := e.updateInfo()
 		e.mu.Lock()
-		build, pre := e.app.Build, e.settings.IncludePrereleases
+		// A copy that is itself a pre-release (0.3.0-alpha.1) follows
+		// pre-releases whatever the setting says: its user chose that track
+		// by installing it, and the newest full release may be older.
+		build, pre := e.app.Build, e.settings.IncludePrereleases || strings.Contains(e.app.Version, "-")
 		e.mu.Unlock()
 		defer func() {
 			out = info

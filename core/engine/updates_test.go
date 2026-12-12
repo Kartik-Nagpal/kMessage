@@ -41,6 +41,11 @@ type updateRig struct {
 // installed (or not) in a folder of its own, with a release site to ask.
 func updating(t *testing.T, build int, installed bool) *updateRig {
 	t.Helper()
+	return updatingAs(t, "0.3.0", build, installed)
+}
+
+func updatingAs(t *testing.T, version string, build int, installed bool) *updateRig {
+	t.Helper()
 	site, src := updatetest.New(t)
 	r := &updateRig{site: site, install: filepath.Join(t.TempDir(), "kmessage"), q: api.NewQueue()}
 	ok(t, os.MkdirAll(r.install, 0o755))
@@ -56,7 +61,7 @@ func updating(t *testing.T, build int, installed bool) *updateRig {
 			return r.install, true, ""
 		},
 	})
-	_, err := r.e.Open(bg, api.OpenParams{AppVersion: "0.3.0", AppBuild: build, Variant: "classic"})
+	_, err := r.e.Open(bg, api.OpenParams{AppVersion: version, AppBuild: build, Variant: "classic"})
 	ok(t, err)
 	t.Cleanup(r.e.Shutdown)
 	return r
@@ -166,4 +171,12 @@ func TestPreReleasesFollowTheSetting(t *testing.T) {
 	info, err = r.e.checkForUpdate(bg, api.None{})
 	ok(t, err)
 	eq(t, "with pre-releases", info.Available, "0.4.0-beta.1")
+}
+
+func TestAPreReleaseFollowsPreReleasesWithoutBeingTold(t *testing.T) {
+	r := updatingAs(t, "0.3.0-alpha.1", 7, true)
+	r.site.Publish("v0.3.0-alpha.2", "0.3.0-alpha.2", 8, false, map[string]string{"linux-x64:classic:a2.tar.gz": linuxPackage("alpha 2")})
+	info, err := r.e.checkForUpdate(bg, api.None{})
+	ok(t, err)
+	eq(t, "offered", info.Available, "0.3.0-alpha.2")
 }

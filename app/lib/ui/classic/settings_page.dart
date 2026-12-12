@@ -279,11 +279,19 @@ class _SettingsPageState extends State<SettingsPage> {
                       trailing: sw(s.engineSettings.checkForUpdates,
                           (v) => s.app.settings.update(st, checkForUpdates: v)),
                     ),
-                    CupertinoListTile(
-                      title: const Text('Include pre-releases'),
-                      trailing: sw(s.engineSettings.includePrereleases,
-                          (v) => s.app.settings.update(st, includePrereleases: v)),
-                    ),
+                    // A copy that is itself a pre-release follows them anyway.
+                    if (s.update.current.contains('-'))
+                      const CupertinoListTile(
+                        title: Text('Include pre-releases'),
+                        subtitle: Text('On: this version is a pre-release'),
+                        trailing: CupertinoSwitch(value: true, onChanged: null),
+                      )
+                    else
+                      CupertinoListTile(
+                        title: const Text('Include pre-releases'),
+                        trailing: sw(s.engineSettings.includePrereleases,
+                            (v) => s.app.settings.update(st, includePrereleases: v)),
+                      ),
                   ],
                 ),
                 CupertinoListSection.insetGrouped(

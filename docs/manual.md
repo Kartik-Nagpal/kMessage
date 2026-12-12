@@ -233,7 +233,8 @@ kMessage updates itself from its GitHub releases.
   download against the release's signature, and then shows **kMessage x.y.z is ready**. One tap
   restarts into the new version; nothing is installed until you tap.
 - Settings → **Updates** shows the version, **Check Now**, and switches for automatic checks and
-  for including pre-releases (alpha and beta versions).
+  for including pre-releases (alpha and beta versions). A copy that is itself a pre-release
+  always follows them.
 - **Android**: the first time, Android asks you to allow kMessage to install apps; tap the
   update again afterwards. Android closes kMessage to replace it; with Notification access on,
   a "kMessage was updated" notification opens the new version, otherwise open it from the app
