@@ -1,67 +1,30 @@
-import 'dart:io';
-
+// Touch gestures in a chat and on the list.
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kmessage/core_bridge/kcore.dart';
-import 'package:kmessage/data/db.dart';
-import 'package:kmessage/data/models.dart';
-import 'package:kmessage/main.dart';
-import 'package:kmessage/state/app_state.dart';
-import 'package:kmessage/ui/app_scope.dart';
-import 'package:kmessage/ui/chat_list.dart';
-import 'package:kmessage/ui/motion.dart';
+import 'package:kmessage/ui/classic/app.dart';
+import 'package:kmessage/ui/classic/chat_list.dart';
+import 'package:kmessage/ui/classic/motion.dart';
 
-class FakeCore extends Kcore {
-  FakeCore() : super.forTesting();
-  @override
-  Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async => switch (method) {
-        'fetchMessages' => {'messages': []},
-        'listConversationsPage' => {'conversations': []},
-        _ => null,
-      };
-}
+import 'support/harness.dart' hide ChatList;
 
 void main() {
-  late Directory dir;
-  late LocalDb db;
-  late List<HapticKind> haptics;
+  final haptics = <HapticKind>[];
+  final realHaptics = Haptics.play;
   setUp(() {
-    haptics = [];
+    haptics.clear();
     Haptics.play = haptics.add;
-    dir = Directory.systemTemp.createTempSync('kmessage_gestures');
-    db = LocalDb.open(dir.path);
-    final now = DateTime.now().toUtc();
-    db.upsertConversations([
-      Conversation({'id': 'c1', 'name': 'Alex Example', 'isRcs': true, 'lastMessageAt': now.toIso8601String()}),
-    ]);
-    db.upsertMessages([
-      Message({
-        'id': 'm1',
-        'conversationId': 'c1',
-        'status': 'received',
-        'transport': 'rcs',
-        'text': 'Swipe me',
-        'timestamp': now.toIso8601String(),
-      }),
-    ]);
   });
-  tearDown(() {
-    db.close();
-    dir.deleteSync(recursive: true);
-  });
+  tearDown(() => Haptics.play = realHaptics);
 
-  Future<AppState> pumpPhone(WidgetTester t) async {
-    final s = AppState(FakeCore(), db, hasSession: true, dataDir: dir.path);
-    t.view.physicalSize = const Size(390, 844);
-    t.view.devicePixelRatio = 1;
-    addTearDown(t.view.reset);
-    await t.pumpWidget(AppScope(
-      state: s,
-      child: const CupertinoApp(home: CupertinoPageScaffold(child: PhoneView())),
-    ));
-    await t.pump();
-    return s;
-  }
+  World world({int extra = 0}) => World(chats: [
+        chat('c1', name: 'Alex Example'),
+        for (var i = 0; i < extra; i++) chat('x$i', name: 'Person $i', minutesAgo: i + 1),
+      ], messages: {
+        'c1': [msg('m1', 'c1', text: 'Swipe me')],
+      });
+
+  Future<App> pumpPhone(WidgetTester t, {int extra = 0}) =>
+      pumpClassic(t, world(extra: extra), const PhoneView(), size: const Size(390, 844));
 
   Future<void> dragBubble(WidgetTester t, double dx) async {
     final g = await t.startGesture(t.getCenter(find.text('Swipe me')));
@@ -82,12 +45,11 @@ void main() {
 
     await dragBubble(t, 50); // short of the 64px trigger (after drag slop)
     expect(haptics, isEmpty);
-    expect(s.replyTo('c1'), isNull);
+    expect(s.composers.of('c1').replyToId, '');
 
     await dragBubble(t, 120);
     expect(haptics, [HapticKind.arm]);
-    expect(s.replyTo('c1')?.id, 'm1');
-    s.dispose();
+    expect(s.composers.of('c1').replyToId, 'm1');
   });
 
   testWidgets('swipe left reveals timestamps and springs back on release', (t) async {
@@ -105,23 +67,14 @@ void main() {
     await g.up();
     await t.pumpAndSettle();
     expect(t.getTopLeft(find.text('Swipe me')).dx, closeTo(x0, 0.6));
-    s.dispose();
   });
 
   group('search field', () {
-    setUp(() {
-      final now = DateTime.now().toUtc();
-      db.upsertConversations([
-        for (var i = 0; i < 30; i++)
-          Conversation({'id': 'x$i', 'name': 'Person $i', 'lastMessageAt': now.subtract(Duration(minutes: i)).toIso8601String()}),
-      ]);
-    });
-
     double searchTop(WidgetTester t) => t.getTopLeft(find.byType(CupertinoSearchTextField, skipOffstage: false)).dy;
     double titleBottom(WidgetTester t) => t.getBottomLeft(find.text('Messages')).dy;
 
     testWidgets('phone: tucked away above the list until pulled down', (t) async {
-      final s = await pumpPhone(t);
+      await pumpPhone(t, extra: 30);
       await t.pumpAndSettle();
       expect(searchTop(t), lessThan(titleBottom(t))); // scrolled up under the header
       await t.drag(find.text('Person 3'), const Offset(0, 300));
@@ -131,11 +84,10 @@ void main() {
       await t.drag(find.text('Person 3'), const Offset(0, -45)); // ~27px after drag slop
       await t.pumpAndSettle();
       expect(searchTop(t), lessThan(titleBottom(t)));
-      s.dispose();
     });
 
     testWidgets('phone: tucked away again when the app comes back', (t) async {
-      final s = await pumpPhone(t);
+      await pumpPhone(t, extra: 30);
       await t.pumpAndSettle();
       await t.drag(find.text('Person 3'), const Offset(0, 300));
       await t.pumpAndSettle();
@@ -145,18 +97,26 @@ void main() {
       }
       await t.pumpAndSettle();
       expect(searchTop(t), lessThan(titleBottom(t)));
-      s.dispose();
     });
 
     testWidgets('desktop: always visible', (t) async {
-      final s = AppState(FakeCore(), db, hasSession: true, dataDir: dir.path);
-      t.view.physicalSize = const Size(1200, 800);
-      t.view.devicePixelRatio = 1;
-      addTearDown(t.view.reset);
-      await t.pumpWidget(AppScope(state: s, child: CupertinoApp(home: CupertinoPageScaffold(child: ChatList(onOpen: (_) {})))));
+      await pumpClassic(t, world(extra: 30), ChatList(onOpen: (_) {}), size: const Size(1200, 800));
       await t.pumpAndSettle();
       expect(searchTop(t), greaterThanOrEqualTo(titleBottom(t)));
-      s.dispose();
+    });
+
+    testWidgets('typing searches chats and messages; a hit opens its chat at the message', (t) async {
+      final w = world(extra: 5);
+      final s = await pumpClassic(t, w, ChatList(onOpen: (_) {}), size: const Size(1200, 800));
+      await t.enterText(find.byType(CupertinoSearchTextField), 'swipe');
+      await t.pump(const Duration(milliseconds: 200));
+      await t.pump();
+      expect(w.f.callsTo('search').last['query'], 'swipe');
+      expect(find.text('MESSAGES (1)'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('m-m1')));
+      await t.pump();
+      expect(s.selectedId, 'c1');
+      expect(s.nav.highlightMessageId, 'm1');
     });
   });
 }

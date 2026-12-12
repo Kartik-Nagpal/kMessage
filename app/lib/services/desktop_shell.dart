@@ -11,14 +11,19 @@ import 'package:nativeapi/nativeapi.dart' show LaunchAtLogin;
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
-import '../state/app_state.dart';
+import '../stores/app.dart';
 
 /// Launch argument used by the autostart entry: start hidden in the tray.
 const hiddenArg = '--hidden';
 
 class DesktopShell {
-  DesktopShell._(this.state);
-  final AppState state;
+  DesktopShell._(this.app, this.installed);
+  final App app;
+
+  /// This copy is the user's kMessage, not the test build or a copy run on
+  /// a data folder of its own (KMESSAGE_DATA_DIR): only then may it make
+  /// itself the launcher's and the login item's kMessage.
+  final bool installed;
   Window? _window;
   TrayIcon? _tray;
   Menu? _menu;
@@ -29,9 +34,9 @@ class DesktopShell {
 
   /// Sets up the tray and window handling. With [startHidden] (launched at
   /// login) the window is hidden right away, if the tray is available.
-  static DesktopShell? init(AppState state, {bool startHidden = false}) {
+  static DesktopShell? init(App app, {bool startHidden = false, bool installed = true}) {
     if (!(Platform.isLinux || Platform.isWindows)) return null;
-    final shell = DesktopShell._(state);
+    final shell = DesktopShell._(app, installed);
     try {
       shell._setUpWindow();
       shell._setUpTray();
@@ -39,17 +44,17 @@ class DesktopShell {
       debugPrint('desktop shell unavailable: $e');
     }
     shell.applyStartOnLogin();
-    if (Platform.isLinux) installLinuxDesktopEntry();
-    state.addListener(shell._onState);
+    if (Platform.isLinux && installed) installLinuxDesktopEntry();
+    app.connection.addListener(shell._onState);
     shell._onState();
-    if (startHidden && shell.trayShown && state.settings.keepInTray) shell.hide();
+    if (startHidden && shell.trayShown && app.settings.value.keepInTray) shell.hide();
     return instance = shell;
   }
 
   void _setUpWindow() {
     _window = WindowManager.instance.getCurrent();
     _window?.addListener((event) {
-      if (event is WindowCloseRequestedEvent && !_quitting && state.settings.keepInTray && trayShown) {
+      if (event is WindowCloseRequestedEvent && !_quitting && app.settings.value.keepInTray && trayShown) {
         event.request.cancel();
         hide();
       }
@@ -114,8 +119,8 @@ class DesktopShell {
     }
   }
 
-  int _unreadCount() =>
-      [...state.pinnedConversations, ...state.conversations].where((c) => state.isUnread(c) && !state.isMuted(c.id)).length;
+  /// Unread chats that aren't muted (the engine counts them).
+  int _unreadCount() => app.connection.unreadChats;
 
   void _onState() {
     final tray = _tray;
@@ -132,19 +137,19 @@ class DesktopShell {
     _window
       ?..show()
       ..focus();
-    state.focused = true;
-    state.onFocus();
+    app.nav.setFocused(true);
   }
 
   void hide() {
     _window?.hide();
-    state.focused = false; // notify even for the open chat while hidden
+    app.nav.setFocused(false); // notify even for the open chat while hidden
   }
 
   Future<void> quit() async {
     _quitting = true;
     try {
-      await state.core.call('disconnect');
+      // Stops the engine cleanly: what is waiting to be sent is on disk.
+      await app.engine.shutdown().timeout(const Duration(seconds: 5));
     } catch (_) {}
     _tray?.setVisible(false);
     _tray?.dispose();
@@ -188,11 +193,12 @@ class DesktopShell {
 
   /// Adds or removes the login autostart entry to match the setting.
   void applyStartOnLogin() {
+    if (!installed) return;
     try {
       if (!LaunchAtLogin.isSupported()) return;
       final l = LaunchAtLogin.createWithIdAndDisplayName('kmessage', 'kMessage');
       if (l == null) return;
-      if (state.settings.startOnLogin) {
+      if (app.settings.value.startOnLogin) {
         l.setProgram(Platform.resolvedExecutable, const [hiddenArg]);
         if (!l.isEnabled || l.executablePath != Platform.resolvedExecutable) l.enable();
       } else if (l.isEnabled) {

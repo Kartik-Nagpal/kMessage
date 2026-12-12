@@ -19,6 +19,14 @@ android {
 
     defaultConfig {
         applicationId = "com.knagpal.kmessage" // permanent: changing it makes a separate app
+        manifestPlaceholders["appLabel"] = "kMessage"
+        // The test app (KCORE_TAGS=kcoretest: a fake phone inside, nothing
+        // can reach a person) is its own app, so it can never be mistaken
+        // for, or installed over, one that talks to Google Messages.
+        if ((System.getenv("KCORE_TAGS") ?: "").contains("kcoretest")) {
+            applicationIdSuffix = ".fake"
+            manifestPlaceholders["appLabel"] = "kMessage Test"
+        }
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -68,25 +76,30 @@ android {
 val kcoreAbis = mapOf("arm64-v8a" to Pair("arm64", "aarch64-linux-android"))
 val kcoreOut = layout.buildDirectory.dir("kcore-jni")
 val coreDir = rootProject.projectDir.resolve("../../core")
-val goBin = listOf(System.getenv("HOME") + "/.local/go/bin/go").firstOrNull { File(it).exists() } ?: "go"
+// Extra build tags for the core, from the environment: KCORE_TAGS=kcoretest
+// builds the test app, with a fake phone in place of Google Messages.
+val kcoreTags = providers.environmentVariable("KCORE_TAGS").orElse("")
 val buildKcore = tasks.register("buildKcore") {
     inputs.dir(coreDir).withPropertyName("core")
+    inputs.property("tags", kcoreTags)
     outputs.dir(kcoreOut)
     doLast {
         kcoreOut.get().asFile.deleteRecursively() // no stale ABIs from older builds
-        val clangDir = android.ndkDirectory.resolve("toolchains/llvm/prebuilt/linux-x86_64/bin")
+        val host = if (System.getProperty("os.name").lowercase().contains("mac")) "darwin-x86_64" else "linux-x86_64"
+        val clangDir = android.ndkDirectory.resolve("toolchains/llvm/prebuilt/$host/bin")
         kcoreAbis.forEach { (abi, target) ->
             val out = kcoreOut.get().dir(abi).file("libkcore.so").asFile
-            val proc = ProcessBuilder(goBin, "build", "-buildmode=c-shared", "-trimpath", "-ldflags=-s -w", "-o", out.path, "./ffi")
+            // core/build.sh holds the flags and build tags, and finds Go itself.
+            val proc = ProcessBuilder(coreDir.resolve("build.sh").path, "lib", out.path)
                 .directory(coreDir).inheritIO()
             proc.environment().putAll(mapOf(
-                "CGO_ENABLED" to "1", "GOOS" to "android", "GOARCH" to target.first,
+                "GOOS" to "android", "GOARCH" to target.first, "KCORE_STRIP" to "1",
                 "CC" to clangDir.resolve("${target.second}24-clang").path,
                 // 16 KB page alignment (required on newer Android devices)
                 "CGO_LDFLAGS" to "-Wl,-z,max-page-size=16384",
+                "KCORE_TAGS" to kcoreTags.get(),
             ))
-            check(proc.start().waitFor() == 0) { "go build failed for $abi" }
-            out.parentFile.resolve("libkcore.h").delete()
+            check(proc.start().waitFor() == 0) { "core/build.sh failed for $abi" }
         }
     }
 }

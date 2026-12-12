@@ -129,12 +129,11 @@ endif()
 
 # --- kMessage: build the Go core (libkcore.so) and bundle it next to the app.
 # Runs on every build; `go build` is incremental so this is fast when unchanged.
-find_program(GO_EXECUTABLE go HINTS "$ENV{HOME}/.local/go/bin" REQUIRED)
+# core/build.sh holds the flags and build tags (it finds Go on PATH or in ~/.local/go).
 set(KCORE_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../core")
 set(KCORE_LIB "${CMAKE_BINARY_DIR}/kcore/libkcore.so")
 add_custom_target(kcore ALL
-  COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=1
-          ${GO_EXECUTABLE} build -trimpath -buildmode=c-shared -o "${KCORE_LIB}" ./ffi
+  COMMAND "${KCORE_SRC_DIR}/build.sh" lib "${KCORE_LIB}"
   WORKING_DIRECTORY "${KCORE_SRC_DIR}"
   BYPRODUCTS "${KCORE_LIB}"
   COMMENT "Building Go core (libkcore.so)"

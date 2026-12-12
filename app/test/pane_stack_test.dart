@@ -1,26 +1,12 @@
-import 'dart:io';
-
+// The phone layout's pages: how they slide, and every way of going back.
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kmessage/core_bridge/kcore.dart';
-import 'package:kmessage/data/db.dart';
-import 'package:kmessage/data/models.dart';
-import 'package:kmessage/main.dart';
-import 'package:kmessage/state/app_state.dart';
-import 'package:kmessage/ui/app_scope.dart';
-import 'package:kmessage/ui/chat_list.dart';
-import 'package:kmessage/ui/conversation_view.dart';
+import 'package:kmessage/ui/classic/app.dart';
+import 'package:kmessage/ui/classic/chat_list.dart';
+import 'package:kmessage/ui/classic/conversation_view.dart';
 
-class FakeCore extends Kcore {
-  FakeCore() : super.forTesting();
-  @override
-  Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async => switch (method) {
-        'fetchMessages' => {'messages': []},
-        'listConversationsPage' => {'conversations': []},
-        _ => null,
-      };
-}
+import 'support/harness.dart' hide ChatList;
 
 /// Sends an Android predictive-back event the way the engine does.
 Future<void> backGesture(WidgetTester t, String method, [double? progress]) async {
@@ -40,34 +26,13 @@ Future<void> backGesture(WidgetTester t, String method, [double? progress]) asyn
 }
 
 void main() {
-  late Directory dir;
-  late LocalDb db;
   const width = 390.0;
-  setUp(() {
-    dir = Directory.systemTemp.createTempSync('kmessage_panes');
-    db = LocalDb.open(dir.path);
-    final now = DateTime.now().toUtc();
-    db.upsertConversations([
-      for (var i = 0; i < 30; i++)
-        Conversation({'id': 'c$i', 'name': 'Person $i', 'lastMessageAt': now.subtract(Duration(minutes: i)).toIso8601String()}),
-    ]);
-  });
-  tearDown(() {
-    db.close();
-    dir.deleteSync(recursive: true);
-  });
 
-  Future<AppState> pumpPhone(WidgetTester t) async {
-    final s = AppState(FakeCore(), db, hasSession: true, dataDir: dir.path);
-    t.view.physicalSize = const Size(width, 844);
-    t.view.devicePixelRatio = 1;
-    addTearDown(t.view.reset);
-    await t.pumpWidget(AppScope(
-      state: s,
-      child: const CupertinoApp(home: CupertinoPageScaffold(child: PhoneView())),
-    ));
+  Future<App> pumpPhone(WidgetTester t, {List<Chat> more = const []}) async {
+    final w = World(chats: [for (var i = 0; i < 30; i++) chat('c$i', name: 'Person $i', minutesAgo: i), ...more]);
+    final app = await pumpClassic(t, w, const PhoneView(), size: const Size(width, 844));
     await t.pumpAndSettle();
-    return s;
+    return app;
   }
 
   double chatX(WidgetTester t) => t.getTopLeft(find.byType(ConversationView)).dx;
@@ -84,7 +49,6 @@ void main() {
     await t.pumpAndSettle();
     expect(chatX(t), 0);
     expect(find.text('Person 5'), findsNothing); // list is offstage once covered
-    s.dispose();
   });
 
   testWidgets('predictive back drags the chat; cancel puts it back', (t) async {
@@ -99,7 +63,6 @@ void main() {
     await t.pumpAndSettle();
     expect(chatX(t), closeTo(0, 0.6));
     expect(s.selectedId, 'c0');
-    s.dispose();
   });
 
   testWidgets('predictive back commit finishes the slide and leaves the chat', (t) async {
@@ -114,7 +77,6 @@ void main() {
     expect(s.selectedId, isNull);
     expect(find.byType(ConversationView), findsNothing);
     expect(find.text('Person 5'), findsOneWidget);
-    s.dispose();
   });
 
   testWidgets('edge swipe (button navigation): past halfway goes back, a short one springs back', (t) async {
@@ -142,7 +104,6 @@ void main() {
     await t.pumpAndSettle();
     expect(s.selectedId, isNull);
     expect(find.byType(ConversationView), findsNothing);
-    s.dispose();
   });
 
   testWidgets('swiping right anywhere in the thread goes back too', (t) async {
@@ -158,7 +119,6 @@ void main() {
     await g.up();
     await t.pumpAndSettle();
     expect(s.selectedId, isNull);
-    s.dispose();
   });
 
   testWidgets('a quick flick from the edge goes back', (t) async {
@@ -168,15 +128,13 @@ void main() {
     await t.flingFrom(const Offset(5, 400), const Offset(80, 0), 1500);
     await t.pumpAndSettle();
     expect(s.selectedId, isNull);
-    s.dispose();
   });
 
   testWidgets('at the root the gesture is left to the system', (t) async {
-    final s = await pumpPhone(t);
+    await pumpPhone(t);
     await backGesture(t, 'startBackGesture', 0);
     await backGesture(t, 'updateBackGestureProgress', 0.5);
     expect(t.getTopLeft(find.byType(ChatList)).dx, 0);
-    s.dispose();
   });
 
   testWidgets('the list keeps its scroll position under an open chat', (t) async {
@@ -190,16 +148,15 @@ void main() {
     await t.tap(find.byKey(const ValueKey('conv-back')));
     await t.pumpAndSettle();
     expect(t.getTopLeft(find.text('Person 12')).dy, y);
-    s.dispose();
   });
 
   testWidgets('each folder pane keeps its own rows while Spam slides off Archived', (t) async {
-    db.upsertConversations([
-      Conversation({'id': 'a1', 'name': 'Old Archived', 'archived': true, 'lastMessageAt': DateTime.now().toUtc().toIso8601String()}),
-      Conversation({'id': 'b1', 'name': 'Blocked Spammer', 'blocked': true, 'lastMessageAt': DateTime.now().toUtc().toIso8601String()}),
+    final s = await pumpPhone(t, more: [
+      chat('a1', name: 'Old Archived', archived: true),
+      chat('b1', name: 'Blocked Spammer', blocked: true),
     ]);
-    final s = await pumpPhone(t);
-    s.setFolder(SidebarFolder.spam);
+    s.setFolder(Folder.archive);
+    s.setFolder(Folder.spam);
     await t.pumpAndSettle();
     await backGesture(t, 'startBackGesture', 0);
     await backGesture(t, 'updateBackGestureProgress', 0.5);
@@ -208,15 +165,14 @@ void main() {
     expect(find.text('Old Archived'), findsOneWidget);
     await backGesture(t, 'commitBackGesture');
     await t.pumpAndSettle();
-    expect(s.folder, SidebarFolder.archive);
+    expect(s.folder, Folder.archive);
     expect(find.text('Old Archived'), findsOneWidget);
     expect(find.text('Blocked Spammer'), findsNothing);
-    s.dispose();
   });
 
   testWidgets('Archived slides in over the inbox and back out', (t) async {
     final s = await pumpPhone(t);
-    s.setShowArchived(true);
+    s.setFolder(Folder.archive);
     await t.pump();
     await t.pump(const Duration(milliseconds: 150));
     expect(find.text('Messages'), findsOneWidget); // inbox beneath
@@ -227,8 +183,7 @@ void main() {
     await backGesture(t, 'updateBackGestureProgress', 0.7);
     await backGesture(t, 'commitBackGesture');
     await t.pumpAndSettle();
-    expect(s.folder, SidebarFolder.inbox);
+    expect(s.folder, Folder.inbox);
     expect(find.text('Archived'), findsNothing);
-    s.dispose();
   });
 }

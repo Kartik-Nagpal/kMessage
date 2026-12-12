@@ -1,7 +1,7 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kmessage/ui/text_tools.dart';
+import 'package:kmessage/ui/shared/text_tools.dart';
 
 List<String> links(String s) => [for (final l in findLinks(s)) l.text];
 List<String> uris(String s) => [for (final l in findLinks(s)) l.uri.toString()];

@@ -1,162 +1,87 @@
-import 'dart:async';
-import 'dart:io';
-
+// Forwarding a message and sharing into kMessage: the chat picker, and what
+// lands in the picked chat. Nothing is sent until the user presses Send.
 import 'package:cupertino_ui/cupertino_ui.dart';
-import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kmessage/core_bridge/kcore.dart';
-import 'package:kmessage/data/db.dart';
-import 'package:kmessage/data/models.dart';
-import 'package:kmessage/state/app_state.dart';
-import 'package:kmessage/ui/app_scope.dart';
-import 'package:kmessage/ui/conversation_view.dart';
-import 'package:kmessage/ui/share_picker.dart';
-import 'package:path/path.dart' as p;
+import 'package:kmessage/ui/classic/conversation_view.dart';
+import 'package:kmessage/ui/classic/scope.dart' show ScopeHost;
+import 'package:kmessage/ui/classic/share_picker.dart';
 
-/// Downloads write a file, as the real core does.
-class FakeCore extends Kcore {
-  FakeCore() : super.forTesting();
-  final calls = <(String, Map<String, dynamic>)>[];
-  bool failDownloads = false;
-  @override
-  Stream<Map<String, dynamic>> get events => const Stream.empty();
-  @override
-  Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async {
-    calls.add((method, params));
-    if (method == 'downloadMedia') {
-      if (failDownloads) throw KcoreException(method, 'offline');
-      File(params['path'] as String)
-        ..createSync(recursive: true)
-        ..writeAsBytesSync([1, 2, 3]);
-    }
-    return method == 'fetchMessages' ? {'messages': []} : null;
-  }
-}
-
-Message msg(String id, {String text = '', List<Map<String, dynamic>> media = const []}) => Message({
-      'id': id,
-      'conversationId': 'c',
-      'status': 'received',
-      'fromMe': false,
-      'text': text,
-      'timestamp': '2026-01-02T00:00:00Z',
-      'media': media,
-    });
+import 'support/harness.dart' hide ChatList;
 
 void main() {
-  late Directory dir;
-  late LocalDb db;
-  late FakeCore core;
-  setUp(() {
-    dir = Directory.systemTemp.createTempSync('kmessage_forward');
-    db = LocalDb.open(dir.path);
-    db.upsertConversations([
-      Conversation({'id': 'c', 'name': 'Chat', 'isRcs': true, 'lastMessageAt': '2026-01-02T00:00:00Z'}),
-      Conversation({'id': 'd', 'name': 'Dana', 'lastMessageAt': '2026-01-01T00:00:00Z'}),
-    ]);
-  });
-  tearDown(() {
-    db.close();
-    dir.deleteSync(recursive: true);
-  });
+  World world() => World(chats: [
+        chat('c', name: 'Alex Example', minutesAgo: 1),
+        chat('d', name: 'Dana Other', minutesAgo: 2),
+        chat('arch', name: 'Old Thread', minutesAgo: 90, archived: true),
+      ], messages: {
+        'c': [msg('m1', 'c', text: 'the address is 1 Main St')],
+      });
 
-  AppState make() => AppState(core = FakeCore(), db, hasSession: true, dataDir: dir.path)
-    ..grabFrame = ((_, _) async => false)
-    ..dismissNotification = (id) async {};
-
-  test('a forwarded voice clip keeps its name and stays audio', () async {
-    final s = make();
-    // The phone calls an AAC clip "audio/mp4"; it must not go on as a video.
-    final clip = {'id': 'A1', 'key': 'a2V5', 'mimeType': 'audio/mp4', 'name': 'Voice 001'};
-    expect(await s.prepareForward(msg('m1', text: 'listen', media: [clip])), isTrue);
-    final share = s.pendingShare!;
-    expect(share.title, 'Forward to…');
-    expect(share.text, 'listen');
-    expect(p.basename(share.paths.single), 'Voice 001.m4a');
-    expect(Media.local('x', share.paths.single).isAudio, isTrue);
-
-    await s.shareTo('d');
-    expect(s.attachments('d'), share.paths);
-    await s.sendDraft('d', '');
-    final (_, sent) = core.calls.lastWhere((c) => c.$1 == 'sendFile');
-    expect(sent['mime'], 'audio/mp4');
-    expect(sent['convId'], 'd');
-  });
-
-  test('a file that can\'t be fetched isn\'t forwarded', () async {
-    final s = make();
-    core.failDownloads = true;
-    final errors = <String>[];
-    s.addListener(() {
-      if (s.lastError case final e?) errors.add(e);
-    });
-    final photo = {'id': 'P1', 'key': 'a2V5', 'mimeType': 'image/jpeg'};
-    expect(await s.prepareForward(msg('m1', media: [photo])), isFalse);
-    expect(s.pendingShare, isNull);
-    expect(errors.last, contains('forward'));
-  });
-
-  testWidgets('with the keyboard up, the whole menu stays above it', (t) async {
-    t.view.devicePixelRatio = 1;
-    t.view.physicalSize = const Size(400, 800);
-    t.view.viewInsets = const FakeViewPadding(bottom: 320); // the keyboard
-    addTearDown(t.view.reset);
-    final s = make();
-    db.upsertMessages([msg('m1', text: 'see https://example.com')]);
-    await t.runAsync(() => s.select('c'));
-    await t.pumpWidget(AppScope(
-      state: s,
-      child: const CupertinoApp(home: CupertinoPageScaffold(child: ConversationView(convId: 'c'))),
-    ));
-    await t.pump();
-    // The bubble sits just above the keyboard; the menu opens at the press.
-    await t.longPress(find.textContaining('example.com', findRichText: true));
-    await t.pump();
-    for (final label in ['Copy', 'Forward…', 'Delete for Me']) {
-      expect(t.getRect(find.text(label)).bottom, lessThanOrEqualTo(800 - 320), reason: label);
-    }
-    expect(t.getRect(find.text('❤️')).top, greaterThanOrEqualTo(0));
-    await t.tapAt(const Offset(5, 5));
-    await t.pumpWidget(const SizedBox());
-    await t.pump(const Duration(seconds: 1));
-  });
-
-  testWidgets('the picker finds an archived chat by searching, but doesn\'t list it', (t) async {
-    db.upsertConversations([
-      Conversation({'id': 'arch', 'name': 'Old Thread', 'archived': true, 'lastMessageAt': '2025-01-01T00:00:00Z'}),
-    ]);
-    final s = make();
-    s.setPendingShare(const ShareDraft(text: 'hello', title: 'Forward to…'));
-    await t.pumpWidget(AppScope(state: s, child: const CupertinoApp(home: SharePicker())));
-    await t.pump();
+  testWidgets('the picker lists inbox chats, and finds an archived one by searching', (t) async {
+    final w = world();
+    w.app.nav.setPendingShare(const ShareDraft(text: 'hello', title: 'Forward to…'));
+    await pumpClassic(t, w, const SharePicker());
+    await soon(t);
+    expect(find.text('Forward to…'), findsOneWidget);
+    expect(find.byKey(const ValueKey('share-to-d')), findsOneWidget);
     expect(find.text('Old Thread'), findsNothing);
     await t.enterText(find.byKey(const ValueKey('share-search')), 'old');
-    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    await t.pumpAndSettle();
     expect(find.byKey(const ValueKey('share-to-arch')), findsOneWidget);
   });
 
-  testWidgets('Forward… in a message\'s menu opens the chat picker; the text lands in the picked chat', (t) async {
-    final s = make();
-    db.upsertMessages([msg('m1', text: 'the address is 1 Main St')]);
-    await t.runAsync(() => s.select('c'));
-    await t.pumpWidget(AppScope(
-      state: s,
-      child: const CupertinoApp(home: CupertinoPageScaffold(child: ConversationView(convId: 'c'))),
-    ));
+  testWidgets('Forward… in a message\'s menu opens the picker; the text lands in the picked chat, unsent', (t) async {
+    final w = world();
+    w.app.nav.select('c');
+    await pumpClassic(t, w, const ConversationView(convId: 'c'));
     await t.pump();
     await t.tap(find.text('the address is 1 Main St'), buttons: kSecondaryMouseButton);
-    await t.pump();
+    await t.pumpAndSettle();
     await t.tap(find.text('Forward…'));
     await t.pumpAndSettle();
-    expect(find.text('Forward to…'), findsOneWidget);
-    await t.runAsync(() async {
-      await t.tap(find.byKey(const ValueKey('share-to-d')));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    });
-    expect(s.selectedId, 'd');
-    expect(s.takeComposerPrefill('d'), 'the address is 1 Main St');
-    expect(core.calls.where((c) => c.$1.startsWith('send')), isEmpty, reason: 'nothing is sent until Send');
-    await t.pumpWidget(const SizedBox());
-    await t.pump(const Duration(seconds: 1));
+    expect(w.app.nav.pendingShare?.forwardMessageId, 'm1');
+
+    await w.app.shareTo('d');
+    await soon(t);
+    expect(w.f.callsTo('forward').single, containsPair('toConvId', 'd'));
+    expect(w.app.nav.selectedId, 'd');
+    expect(w.drafts['d']?.text, 'the address is 1 Main St');
+    expect(w.sent, isEmpty, reason: 'nothing is sent until Send');
+    expect(w.app.nav.pendingShare, isNull);
+  });
+
+  testWidgets('sharing text into a chat that has a draft adds to it', (t) async {
+    final w = world();
+    w.drafts['d'] = Draft(convId: 'd', text: 'already typed');
+    w.app.nav.setPendingShare(const ShareDraft(text: 'shared words'));
+    await pumpClassic(t, w, const SharePicker());
+    await soon(t);
+    await t.tap(find.byKey(const ValueKey('share-to-d')));
+    await t.pumpAndSettle();
+    expect(w.app.nav.selectedId, 'd');
+    expect(w.f.callsTo('setDraft').last['text'], 'already typed\nshared words');
+    expect(w.sent, isEmpty);
+  });
+
+  testWidgets('shared text shows once in the chat\'s message box, after what was typed there', (t) async {
+    for (final had in ['', 'already typed']) {
+      final w = world();
+      if (had.isNotEmpty) w.drafts['d'] = Draft(convId: 'd', text: had);
+      w.app.start();
+      addTearDown(w.app.dispose);
+      w.app.nav.setPendingShare(const ShareDraft(text: 'shared words'));
+      await w.app.shareTo('d');
+      await t.pumpWidget(ScopeHost(
+        app: w.app,
+        child: const CupertinoApp(home: CupertinoPageScaffold(child: ConversationView(convId: 'd'))),
+      ));
+      await soon(t);
+      final box = t.widget<CupertinoTextField>(find.byType(CupertinoTextField));
+      expect(box.controller!.text, had.isEmpty ? 'shared words' : 'already typed\nshared words');
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 2));
+    }
   });
 }
