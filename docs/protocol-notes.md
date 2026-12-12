@@ -270,6 +270,7 @@ reorganised.
 | Import through the app (Linux test build on a copy of the real 0.2 cache) | progress screen, then the chat list with the imported pins; 151,398 messages in 2.7 s; `cache.db` gone, `import-report.json` written, nothing skipped |
 | Import on the Fold5 (test app, a copy of the real 0.2 cache: 74 MB) | 151,398 messages and 1,029 chats in 4.6 s; the app was usable 5.5 s after its start |
 | A throwaway second UI variant (one column of plain text, about 80 lines) written from `docs/adding-a-ui.md` | passed the variant contract suite and the import rules, built with `-t lib/main_tiny.dart --dart-define=KM_VARIANT=tiny` and started (`variant=tiny`); then deleted. The suite caught one gap in it (a message being sent wasn't shown) |
+| Share into kMessage and a simulated sign-out on the Fold5 (test app) | Android's Share opened "Send to…", the text landed in the picked chat's box unsent (twice, which was a bug and is fixed). Simulate sign-out showed the sign-in screen and one "kMessage was signed out" notification and wrote `needs_reauth`; a restart cleared all three |
 
 ## Measurements from 0.2
 
