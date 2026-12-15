@@ -112,19 +112,27 @@ install(FILES "${AOT_LIBRARY}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"
 # or built here with Go + a MinGW-w64 gcc on PATH (cgo needs a C compiler).
 set(KCORE_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../core")
 set(KCORE_PREBUILT "${KCORE_SRC_DIR}/bin/kcore.dll")
+# CI hands over the DLL it just built from this commit, so a stale committed
+# copy can't hide a broken Windows build.
+if(DEFINED ENV{KCORE_DLL})
+  file(TO_CMAKE_PATH "$ENV{KCORE_DLL}" KCORE_PREBUILT)
+endif()
 set(KCORE_DLL "${CMAKE_BINARY_DIR}/kcore/kcore.dll")
 if(EXISTS "${KCORE_PREBUILT}")
   add_custom_target(kcore ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${KCORE_PREBUILT}" "${KCORE_DLL}"
     BYPRODUCTS "${KCORE_DLL}"
-    COMMENT "Using prebuilt Go core (core/bin/kcore.dll)"
+    COMMENT "Using prebuilt Go core (${KCORE_PREBUILT})"
     VERBATIM)
 else()
   find_program(GO_EXECUTABLE go REQUIRED)
   find_program(KCORE_CC NAMES gcc x86_64-w64-mingw32-gcc REQUIRED)
+  # Same build tags as core/build.sh (which needs bash, so isn't used here).
+  file(STRINGS "${KCORE_SRC_DIR}/BUILD_TAGS" KCORE_TAG_LINES REGEX "^[^#]")
+  list(JOIN KCORE_TAG_LINES " " KCORE_TAGS)
   add_custom_target(kcore ALL
     COMMAND ${CMAKE_COMMAND} -E env CGO_ENABLED=1 CC=${KCORE_CC}
-            ${GO_EXECUTABLE} build -trimpath -buildmode=c-shared -o "${KCORE_DLL}" ./ffi
+            ${GO_EXECUTABLE} build -tags "${KCORE_TAGS}" -trimpath -buildmode=c-shared -o "${KCORE_DLL}" ./ffi
     WORKING_DIRECTORY "${KCORE_SRC_DIR}"
     BYPRODUCTS "${KCORE_DLL}"
     COMMENT "Building Go core (kcore.dll)"

@@ -1,46 +1,53 @@
-// Android background delivery (see android/.../GmListener.kt): Google
-// Messages' notification wakes us. In the background kMessage doesn't hold
-// Google's active web session (session_policy.dart), so each wake-up takes
-// it (or reconnects a dead socket), fetches what arrived, which notifies as
-// usual, then tells the listener it may dismiss Google's notification.
-
+// Android background delivery (see android/.../GmListener.kt).
+//
+// There is no push for a web client of Google Messages. But Google Messages
+// itself is woken by Google's push and posts a notification, and that
+// notification wakes kMessage: the engine reconnects (or takes the phone's
+// attention back), fetches what arrived and says which messages to announce.
+// Only when those notifications are on screen is the listener told it may
+// take Google's down ("drained"), so a failed fetch never loses a message.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-import '../core_bridge/kcore.dart';
-import '../state/app_state.dart';
+import '../core_bridge/engine.dart';
+import '../stores/nav.dart' show ShareDraft;
+import 'effects.dart';
 import 'timing.dart';
 
 class AndroidBridge {
-  /// Gives the core the key its session file is encrypted with. The key is
-  /// kept wrapped by the Android Keystore (SessionKey.kt). If the Keystore
-  /// can't be used, the core gets none: a session saved in the clear still
-  /// loads, and an encrypted one is left untouched until it can.
-  static Future<void> handOverSessionKey(Kcore core,
-      {MethodChannel channel = const MethodChannel('kmessage/android')}) async {
-    try {
-      final key = await channel.invokeMethod<String>('sessionKey');
-      if (key != null) await core.call('sessionKey', {'key': key});
-    } catch (e) {
-      debugPrint('session key unavailable: $e');
-    }
-  }
-
-  AndroidBridge(this.state, {MethodChannel? wake, MethodChannel? android, this.settle = const Duration(seconds: 2)})
+  AndroidBridge(this.engine, this.pump,
+      {MethodChannel? wake, MethodChannel? android, this.shown = const Duration(seconds: 15)})
       : _wake = wake ?? const MethodChannel('kmessage/wake'),
         _android = android ?? const MethodChannel('kmessage/android');
 
-  final AppState state;
+  final Engine engine;
+  final EffectsPump pump;
   final MethodChannel _wake, _android;
-  final Duration settle;
-  Future<void>? _running;
-  bool _again = false;
-  final List<void Function()> _actions = [];
-  DateTime _lastReconnect = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// A picture chosen on the keyboard (its clipboard, a GIF, a sticker),
+  /// already copied to a file by MainActivity; null if it couldn't be read.
+  void Function(String? path)? onContentInserted;
+
+  /// How long to wait for the notifications of one wake-up to be shown.
+  final Duration shown;
+  var _inFlight = 0;
 
   static AndroidBridge? instance;
+
+  /// The key the saved sign-in is encrypted with, kept wrapped by the
+  /// Android Keystore (SessionKey.kt). Empty if the Keystore can't be used:
+  /// a sign-in saved in the clear still loads, and an encrypted one is left
+  /// untouched until it can.
+  static Future<String> sessionKey({MethodChannel channel = const MethodChannel('kmessage/android')}) async {
+    try {
+      return await channel.invokeMethod<String>('sessionKey') ?? '';
+    } catch (e) {
+      debugPrint('session key unavailable: $e');
+      return '';
+    }
+  }
 
   void init() {
     instance = this;
@@ -48,112 +55,8 @@ class AndroidBridge {
       if (call.method == 'wake') unawaited(onWake());
     });
     _android.setMethodCallHandler((call) async {
-      if (call.method == 'contentInserted') onContentInserted((call.arguments as Map?)?['path'] as String?);
+      if (call.method == 'contentInserted') onContentInserted?.call((call.arguments as Map?)?['path'] as String?);
     });
-  }
-
-  /// A picture chosen on the keyboard (its clipboard, a GIF, a sticker),
-  /// already copied to [path] by MainActivity; null if it couldn't be read.
-  /// It goes to the open chat, whose message box the keyboard was typing in.
-  void onContentInserted(String? path) {
-    if (path == null) {
-      state.showError('Couldn’t read that picture from the keyboard.');
-      return;
-    }
-    final open = state.selectedId;
-    if (open == null || state.composing) return;
-    state.addAttachmentFiles(open, [path]);
-  }
-
-  /// One catch-up at a time. A wake-up that arrives during one (a message
-  /// that came after its fetch) runs one more afterwards. [fresh]: the app
-  /// was just started by the wake-up and is already connecting, so no
-  /// reconnect (the "wake" message itself arrived before Dart was listening).
-  Future<void> onWake({bool fresh = false}) {
-    final running = _running;
-    if (running != null) {
-      _again = true;
-      return running;
-    }
-    return _running = _run(fresh).whenComplete(() => _running = null);
-  }
-
-  Future<void> _run(bool fresh) async {
-    try {
-      await _catchUp(fresh);
-      while (_again || _actions.isNotEmpty) {
-        if (_again) {
-          _again = false;
-          await _catchUp(false);
-        }
-        if (_actions.isNotEmpty) {
-          // Notification actions run on the fresh connection, and the sync
-          // service stays up a moment longer so their request gets out.
-          final run = List.of(_actions);
-          _actions.clear();
-          for (final a in run) {
-            a();
-          }
-          await Future<void>.delayed(settle);
-        }
-      }
-    } finally {
-      _again = false;
-      // Done, or failed: either way the "Checking for new messages"
-      // service has nothing left to wait for.
-      try {
-        await _wake.invokeMethod('syncDone');
-      } catch (e) {
-        debugPrint('syncDone failed');
-      }
-    }
-  }
-
-  Future<void> _catchUp(bool fresh) async {
-    if (!state.hasSession) return;
-    final timing = WakeTiming();
-    final now = DateTime.now();
-    if (state.conn == ConnState.browserInactive) {
-      // The usual case with kMessage also running on a computer.
-      await state.reclaimSession();
-    } else {
-      // Connected on paper, but a dozing phone's socket may be dead.
-      final alive =
-          state.conn == ConnState.connected && now.difference(state.lastEventAt) < const Duration(seconds: 60);
-      if (!fresh && !alive && now.difference(_lastReconnect) > const Duration(seconds: 5)) {
-        _lastReconnect = now;
-        try {
-          await state.core.call('reconnect');
-        } catch (e) {
-          debugPrint('wake: reconnect failed');
-          return; // keep Google's notification
-        }
-      }
-    }
-    for (var i = 0; i < 200 && state.conn != ConnState.connected; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
-    if (state.conn != ConnState.connected) return;
-    timing.mark('connected');
-    // Fetch what arrived (notifies), then leave a moment for stragglers.
-    await state.catchUp();
-    timing.mark('caught up');
-    await Future<void>.delayed(settle);
-    await _wake.invokeMethod('drained');
-  }
-
-  /// Runs a notification action (Reply, Mark as Read) once the connection is
-  /// fresh: the tap may come long after the message, with the socket dead and
-  /// the phone dozing. Starts the sync service for network access, then the
-  /// usual catch-up (reconnect if stale, wait for the replay).
-  Future<void> runAction(void Function() action) async {
-    try {
-      await _android.invokeMethod('startSync');
-    } catch (e) {
-      debugPrint('startSync failed');
-    }
-    _actions.add(action);
-    await onWake();
   }
 
   /// The chat of a notification tapped while the app was closed, once.
@@ -188,4 +91,46 @@ class AndroidBridge {
   Future<void> openBatterySettings() => _android.invokeMethod('openBatterySettings');
   Future<bool> hideGoogle() async => await _android.invokeMethod<bool>('getHideGoogle') ?? true;
   Future<void> setHideGoogle(bool v) => _android.invokeMethod('setHideGoogle', v);
+
+  /// A notification action (Reply, Mark as Read) is about to run: keep the
+  /// process online while it does. (The engine itself replaces a connection
+  /// that has long been silent before acting.)
+  Future<void> startSync() async {
+    try {
+      await _android.invokeMethod('startSync');
+    } catch (e) {
+      debugPrint('startSync failed');
+    }
+  }
+
+  /// One wake-up. [fresh]: the app was just started by it and is already
+  /// connecting (the "wake" message itself arrived before Dart was
+  /// listening). Wake-ups may overlap; the engine gives a late one a
+  /// catch-up of its own, and the sync service is released after the last.
+  Future<void> onWake({bool fresh = false}) async {
+    _inFlight++;
+    final timing = WakeTiming()..mark('start${fresh ? ' (fresh process)' : ''}');
+    try {
+      final res = await engine.wake(fresh: fresh);
+      timing.mark('engine done caughtUp=${res.caughtUp}');
+      // Not caught up (offline, signed out): Google's notification stays.
+      if (!res.caughtUp) return;
+      await pump.handledUpTo(res.effectSeq).timeout(shown);
+      timing.mark('notifications shown');
+      await _wake.invokeMethod('drained');
+      timing.mark('drained');
+    } catch (e) {
+      debugPrint('wake failed: $e');
+    } finally {
+      if (--_inFlight == 0) {
+        // Done, or failed: either way the "Checking for new messages"
+        // service has nothing left to wait for.
+        try {
+          await _wake.invokeMethod('syncDone');
+        } catch (e) {
+          debugPrint('syncDone failed');
+        }
+      }
+    }
+  }
 }

@@ -5,24 +5,26 @@
 #   ./install.sh               desktop + all phones
 #   ./install.sh --desktop     desktop only
 #   ./install.sh --phones      phones only
-#   ./install.sh --release     release APK instead of debug (release key if set up, see README "Releases")
+#   ./install.sh --release     release APK instead of debug (release key if set up, see docs/development.md)
 #   ./install.sh --no-launch   install without (re)starting the app
+#   ./install.sh --variant=NAME  which UI to build (default: classic; see docs/adding-a-ui.md)
 #
 # Finds Flutter and the Android SDK on PATH, or at ~/.local/flutter and
-# ~/.local/android (see README "Android" for the toolchain).
+# ~/.local/android (see docs/development.md for the toolchain).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app="$root/app"
 
-only_desktop=0 only_phones=0 apk_mode=debug launch=1
+only_desktop=0 only_phones=0 apk_mode=debug launch=1 variant=classic
 for arg in "$@"; do
   case "$arg" in
     --desktop) only_desktop=1 ;;
     --phones) only_phones=1 ;;
     --release) apk_mode=release ;;
     --no-launch) launch=0 ;;
-    -h | --help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --variant=*) variant="${arg#--variant=}" ;;
+    -h | --help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -63,11 +65,18 @@ if ((phones)); then
 fi
 
 cd "$app"
+# Each UI variant has its own entry point; the rest of the app is shared.
+[[ -f lib/main_$variant.dart ]] || { echo "no such UI variant: $variant (expected app/lib/main_$variant.dart)" >&2; exit 2; }
+# The version and build number from pubspec.yaml go into the app: the
+# updater compares them with what a release offers.
+version_line="$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')"
+target=(-t "lib/main_$variant.dart" "--dart-define=KM_VARIANT=$variant"
+  "--dart-define=KM_VERSION=${version_line%%+*}" "--dart-define=KM_BUILD=${version_line#*+}")
 
 # --- desktop -------------------------------------------------------------------
 if ((desktop)); then
   say "Building the Linux app"
-  flutter build linux --release
+  flutter build linux --release "${target[@]}"
   exe="$app/build/linux/x64/release/bundle/kmessage"
   # The committed Windows core should track the Go code (Windows builds use it as-is).
   dll_t=$(git -C "$root" log -1 --format=%ct -- core/bin/kcore.dll 2>/dev/null || true)
@@ -97,9 +106,10 @@ fi
 if ((phones)); then
   say "Building the Android app ($apk_mode)"
   # 64-bit ARM only (see abiFilters in android/app/build.gradle.kts).
-  flutter build apk "--$apk_mode" --target-platform android-arm64
+  flutter build apk "--$apk_mode" --target-platform android-arm64 "${target[@]}"
   apk="$app/build/app/outputs/flutter-apk/app-$apk_mode.apk"
-  pkg=$(grep -m1 'applicationId' android/app/build.gradle.kts | sed -E 's/.*"(.*)".*/\1/')
+  pkg=$(grep -m1 'applicationId = ' android/app/build.gradle.kts | sed -E 's/.*"(.*)".*/\1/')
+  pkg+=$(grep -m1 'applicationIdSuffix = ' android/app/build.gradle.kts | sed -E 's/.*"(.*)".*/\1/' || true)
   for s in "${serials[@]}"; do
     model=$("$adb" -s "$s" shell getprop ro.product.model 2>/dev/null | tr -d '\r')
     say "Installing on $model ($s)"

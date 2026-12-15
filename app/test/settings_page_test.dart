@@ -1,146 +1,98 @@
-import 'dart:async';
-import 'dart:io';
+// The Settings page: every section draws, choices are saved, and the
+// phone's own RCS switches are followed.
+import 'dart:convert';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kmessage/core_bridge/kcore.dart';
-import 'package:kmessage/data/db.dart';
-import 'package:kmessage/state/app_state.dart';
-import 'package:kmessage/state/settings.dart';
-import 'package:kmessage/ui/app_scope.dart';
-import 'package:kmessage/ui/settings_page.dart';
+import 'package:kmessage/ui/classic/settings_page.dart';
+
+import 'support/harness.dart' hide ChatList;
 
 void main() {
-  late Directory dir;
-  late LocalDb db;
-  late AppState state;
-
-  setUp(() {
-    dir = Directory.systemTemp.createTempSync('kmessage_settings');
-    db = LocalDb.open(dir.path);
-    state = AppState(Kcore.instance, db, hasSession: false, dataDir: dir.path);
-  });
-  tearDown(() {
-    db.close();
-    dir.deleteSync(recursive: true);
-  });
-
-  Future<void> pump(WidgetTester t, {double scale = 1, Brightness b = Brightness.light}) async {
-    t.view.physicalSize = const Size(1200, 2400);
-    t.view.devicePixelRatio = 1;
-    addTearDown(t.view.reset);
-    await t.pumpWidget(AppScope(
-      state: state,
-      child: CupertinoApp(
-        theme: CupertinoThemeData(brightness: b),
-        builder: (c, child) =>
-            MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(scale)), child: child!),
-        home: const SettingsPage(),
-      ),
-    ));
+  Future<World> pump(WidgetTester t, {World? w, double scale = 1}) async {
+    w ??= World();
+    await pumpClassic(t, w, const SettingsPage(), size: const Size(1200, 3200), textScale: scale);
     await t.pumpAndSettle();
+    return w;
   }
 
-  testWidgets('renders all sections without overflow at default size', (t) async {
+  /// The switch in the row titled [title].
+  Finder switchOf(String title) => find.descendant(
+      of: find.ancestor(of: find.text(title), matching: find.byType(CupertinoListTile)), matching: find.byType(CupertinoSwitch));
+
+  testWidgets('every section draws without overflow, also at the largest text size', (t) async {
     await pump(t);
-    for (final h in ['APPEARANCE', 'SWIPE ACTIONS', 'NOTIFICATIONS', 'MESSAGES']) {
-      expect(find.text(h), findsOneWidget);
+    for (final h in ['APPEARANCE', 'SWIPE ACTIONS', 'NOTIFICATIONS', 'MESSAGES', 'DESKTOP', 'SEARCH', 'UPDATES', 'ACCOUNT']) {
+      expect(find.text(h), findsOneWidget, reason: h);
     }
     expect(t.takeException(), isNull);
-  });
-
-  testWidgets('renders at 140% text size in dark mode without overflow', (t) async {
-    await pump(t, scale: Settings.maxScale, b: Brightness.dark);
+    await pump(t, scale: Settings.maxScale);
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('theme segmented control persists the choice', (t) async {
-    await pump(t);
+  testWidgets('the theme choice is saved with the UI\'s preferences', (t) async {
+    final w = await pump(t);
     await t.tap(find.text('Dark'));
     await t.pumpAndSettle();
-    expect(state.settings.theme, ThemePref.dark);
-    expect(Settings.fromJson(db.getKv('settings')).theme, ThemePref.dark);
+    expect(w.app.settings.value.theme, ThemePref.dark);
+    expect(Settings.fromJson(w.uiPrefs).theme, ThemePref.dark);
+    expect(jsonDecode(w.uiPrefs), isNot(contains('notifications')), reason: 'what the engine acts on is the engine\'s to keep');
   });
 
-  testWidgets('swipe dropdown changes the primary left action', (t) async {
-    await pump(t);
+  testWidgets('a swipe action can be changed', (t) async {
+    final w = await pump(t);
     await t.tap(find.text('Swipe left (primary)'));
     await t.pumpAndSettle();
     await t.tap(find.text('Archive').last);
     await t.pumpAndSettle();
-    expect(state.settings.swipeLeftPrimary, SwipeKind.archive);
+    expect(w.app.settings.value.swipeLeftPrimary, SwipeKind.archive);
   });
 
-  testWidgets('desktop section toggles persist', (t) async {
-    await pump(t);
-    expect(find.text('DESKTOP'), findsOneWidget);
-    expect(state.settings.keepInTray, isTrue);
-    expect(state.settings.startOnLogin, isFalse);
-    await t.tap(find.byType(CupertinoSwitch).at(_switchIndex(t, 'Start on login')));
+  testWidgets('what the engine acts on goes to the engine', (t) async {
+    final w = await pump(t);
+    expect(w.settings.notifications, isTrue);
+    await t.tap(switchOf('Notifications'));
     await t.pump();
-    expect(state.settings.startOnLogin, isTrue);
-    expect(AppState(Kcore.instance, db, hasSession: false, dataDir: dir.path).settings.startOnLogin, isTrue);
+    expect(w.settings.notifications, isFalse);
+    await t.tap(switchOf('Download message history'));
+    await t.pump();
+    expect(w.settings.downloadHistory, isFalse);
+  });
+
+  testWidgets('desktop switches are saved', (t) async {
+    final w = await pump(t);
+    expect((w.app.settings.value.keepInTray, w.app.settings.value.startOnLogin), (true, false));
+    await t.tap(switchOf('Start on login'));
+    await t.pump();
+    expect(Settings.fromJson(w.uiPrefs).startOnLogin, isTrue);
   });
 
   testWidgets('the phone\'s RCS settings are shown, and typing indicators follow them', (t) async {
-    final calls = <(String, Map<String, dynamic>)>[];
-    final core = _RecordingCore(calls);
-    state = AppState(core, db, hasSession: true, dataDir: dir.path);
-    await pump(t);
+    final w = await pump(t);
     expect(find.text('RCS CHATS'), findsNothing, reason: 'nothing to show until the phone reports them');
 
-    // The phone reports: read receipts on, typing indicators off.
-    core.ctrl.add({
-      'kind': 'settings',
-      'settings': {'hasRcs': true, 'rcsEnabled': true, 'sendReadReceipts': true, 'showTypingIndicators': false},
-    });
+    w.phone = PhoneSettings(sendReadReceipts: true, showTypingIndicators: false);
+    w.f.markDirty(['status']);
     await t.pumpAndSettle();
     expect(find.text('RCS CHATS'), findsOneWidget);
-    expect(find.text('On'), findsOneWidget);
-    expect(find.text('Off'), findsOneWidget);
     expect(find.text('Off in Google Messages on your phone'), findsOneWidget);
     final sw = t.widget<CupertinoSwitch>(find.byKey(const ValueKey('typing-switch')));
     expect((sw.value, sw.onChanged), (false, null));
-    state.setTyping('c', true);
-    expect(calls.where((c) => c.$1 == 'setTyping'), isEmpty, reason: 'the phone has typing indicators off');
-
-    // Remembered for the next start, before the phone has reported again.
-    final next = AppState(core, db, hasSession: true, dataDir: dir.path);
-    expect((next.phoneReadReceipts, next.phoneTypingIndicators), (true, false));
 
     // Turned back on in Google Messages: kMessage's own switch applies again.
-    core.ctrl.add({
-      'kind': 'settings',
-      'settings': {'hasRcs': true, 'sendReadReceipts': true, 'showTypingIndicators': true},
-    });
+    w.phone = PhoneSettings(sendReadReceipts: true, showTypingIndicators: true);
+    w.f.markDirty(['status']);
     await t.pumpAndSettle();
     expect(t.widget<CupertinoSwitch>(find.byKey(const ValueKey('typing-switch'))).onChanged, isNotNull);
-    state.setTyping('c', true);
-    expect(calls.where((c) => c.$1 == 'setTyping'), hasLength(1));
-
-    // A settings message without the RCS part changes nothing.
-    core.ctrl.add({'kind': 'settings', 'settings': {'hasRcs': false}});
-    await t.pumpAndSettle();
-    expect(state.phoneTypingIndicators, isTrue);
   });
-}
 
-/// Index of the switch in the row titled [title].
-int _switchIndex(WidgetTester t, String title) {
-  final row = find.ancestor(of: find.text(title), matching: find.byType(CupertinoListTile));
-  final target = find.descendant(of: row, matching: find.byType(CupertinoSwitch)).evaluate().single;
-  return find.byType(CupertinoSwitch).evaluate().toList().indexOf(target);
-}
-
-class _RecordingCore extends Kcore {
-  _RecordingCore(this.calls) : super.forTesting();
-  final List<(String, Map<String, dynamic>)> calls;
-  final ctrl = StreamController<Map<String, dynamic>>.broadcast(sync: true);
-  @override
-  Stream<Map<String, dynamic>> get events => ctrl.stream;
-  @override
-  Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async {
-    calls.add((method, params));
-    return null;
-  }
+  testWidgets('updates: the version shows, and automatic checks can be turned off', (t) async {
+    final w = await pump(t);
+    expect(find.byKey(const ValueKey('update-version')), findsOneWidget);
+    expect(find.byKey(const ValueKey('update-check')), findsOneWidget);
+    final before = w.settings.checkForUpdates;
+    await t.tap(switchOf('Check for updates automatically'));
+    await t.pump();
+    expect(w.settings.checkForUpdates, !before);
+  });
 }

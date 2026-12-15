@@ -5,14 +5,22 @@ Android phone (USB debugging on), then (re)starts it everywhere.
   .\install.ps1               desktop + all phones
   .\install.ps1 -Desktop      desktop only
   .\install.ps1 -Phones       phones only
-  .\install.ps1 -Release      release APK instead of debug (release key if set up, see README "Releases")
+  .\install.ps1 -Release      release APK instead of debug (release key if set up, see docs/development.md)
   .\install.ps1 -NoLaunch     install without (re)starting the app
+  .\install.ps1 -Variant NAME  which UI to build (default: classic; see docs/adding-a-ui.md)
 
 If scripts are blocked: powershell -ExecutionPolicy Bypass -File .\install.ps1
 Needs Flutter on PATH; adb from PATH or the Android SDK (ANDROID_HOME, or
-%LOCALAPPDATA%\Android\Sdk). See README "Windows" for the Go core (kcore.dll).
+%LOCALAPPDATA%\Android\Sdk). See docs/development.md for the Go core (kcore.dll).
 #>
-param([switch]$Desktop, [switch]$Phones, [switch]$Release, [switch]$NoLaunch)
+param([switch]$Desktop, [switch]$Phones, [switch]$Release, [switch]$NoLaunch, [string]$Variant = 'classic')
+# Each UI variant has its own entry point (app/lib/main_<variant>.dart).
+# The version and build number from pubspec.yaml go into the app: the
+# updater compares them with what a release offers.
+$versionLine = ((Select-String -Path (Join-Path $PSScriptRoot 'app\pubspec.yaml') -Pattern '^version:\s*(\S+)').Matches[0].Groups[1].Value)
+$appVersion, $appBuild = $versionLine -split '\+', 2
+$target = @('-t', "lib/main_$Variant.dart", "--dart-define=KM_VARIANT=$Variant",
+    "--dart-define=KM_VERSION=$appVersion", "--dart-define=KM_BUILD=$appBuild")
 $ErrorActionPreference = 'Stop'
 
 $doDesktop = -not $Phones -or $Desktop
@@ -84,7 +92,7 @@ try {
     # The build replaces kmessage.exe and its DLLs, so stop a running copy first.
     $running = Get-Process kmessage -ErrorAction SilentlyContinue
     if ($running) { $running | Stop-Process -Force; $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue }
-    Run flutter build windows --release
+    Run flutter build windows --release @target
     if (-not $NoLaunch) {
       Say ($(if ($running) { 'Restarting kMessage' } else { 'Starting kMessage' }))
       Start-Process (Join-Path $app 'build\windows\x64\runner\Release\kmessage.exe')
@@ -95,7 +103,7 @@ try {
   if ($doPhones) {
     Say "Building the Android app ($apkMode)"
     # 64-bit ARM only (see abiFilters in android/app/build.gradle.kts).
-    Run flutter build apk "--$apkMode" --target-platform android-arm64
+    Run flutter build apk "--$apkMode" --target-platform android-arm64 @target
     $apk = Join-Path $app "build\app\outputs\flutter-apk\app-$apkMode.apk"
     $pkg = (Select-String -Path 'android\app\build.gradle.kts' -Pattern 'applicationId\s*=\s*"(.+)"').Matches[0].Groups[1].Value
     foreach ($s in $serials) {

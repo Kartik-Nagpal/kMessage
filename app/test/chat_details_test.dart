@@ -1,258 +1,128 @@
-import 'dart:async';
-import 'dart:io';
-
+// The chat details page: people, settings, what was shared, and (new)
+// search inside the conversation.
 import 'package:cupertino_ui/cupertino_ui.dart';
-import 'package:flutter/gestures.dart' show kSecondaryButton;
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kmessage/ui/pane_stack.dart';
-import 'package:kmessage/core_bridge/kcore.dart';
-import 'package:kmessage/data/db.dart';
-import 'package:kmessage/data/models.dart';
-import 'package:kmessage/state/app_state.dart';
-import 'package:kmessage/ui/app_scope.dart';
-import 'package:kmessage/ui/chat_details.dart';
-import 'package:kmessage/ui/conversation_view.dart';
+import 'package:kmessage/ui/classic/chat_details.dart';
+import 'package:kmessage/ui/classic/conversation_view.dart';
 
-class FakeCore extends Kcore {
-  FakeCore() : super.forTesting();
-  final ctrl = StreamController<Map<String, dynamic>>.broadcast(sync: true);
-  final calls = <String>[];
-  @override
-  Stream<Map<String, dynamic>> get events => ctrl.stream;
-  @override
-  Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async {
-    calls.add(method);
-    return method == 'fetchMessages' ? {'messages': []} : null;
-  }
-}
-
-Message msg(String id, int day, {String text = '', List<Map<String, dynamic>> media = const [], String status = 'received'}) =>
-    Message({
-      'id': id,
-      'conversationId': 'g',
-      'status': status,
-      'fromMe': false,
-      'senderId': 'p1',
-      'senderName': 'Sam',
-      'text': text,
-      // Midday UTC: the same calendar date in the Americas and Europe.
-      'timestamp': DateTime.utc(2026, 3, day, 18).toIso8601String(),
-      if (media.isNotEmpty) 'media': media,
-    });
+import 'support/harness.dart' hide ChatList;
 
 void main() {
-  late Directory dir;
-  late LocalDb db;
-  setUp(() {
-    dir = Directory.systemTemp.createTempSync('kmessage_details');
-    db = LocalDb.open(dir.path);
-    db.upsertConversations([
-      Conversation({
-        'id': 'g',
-        'name': 'Hiking',
-        'isGroup': true,
-        'isRcs': true,
-        'participants': [
-          {'id': 'me', 'isMe': true, 'name': 'Me'},
-          {'id': 'p1', 'name': 'Sam', 'fullName': 'Sam Lee', 'number': '+15550001'},
-          {'id': 'p2', 'name': 'Ana', 'fullName': 'Ana Diaz', 'number': '+15550002'},
+  World world({bool complete = true}) => World(chats: [
+        chat('g', name: 'Hiking', group: true, participants: [
+          Participant(id: 'me', name: 'Me', isMe: true),
+          Participant(id: 'p1', name: 'Ada', fullName: 'Ada Lovelace', number: '+15550001'),
+          Participant(id: 'p2', name: 'Grace', fullName: 'Grace Hopper', number: '+15550002'),
+          Participant(id: 'p3', name: 'Gone', fullName: 'Left The Group', number: '+15550003', hidden: true),
+        ]),
+        chat('one', name: 'Alan Turing'),
+      ], messages: {
+        'g': [
+          msg('m1', 'g', minutesAgo: 9, text: 'no links here, just a sentence'),
+          msg('m2', 'g', minutesAgo: 8, text: 'see https://example.com/trail and example.com/trail2', senderId: 'p1'),
+          msg('m3', 'g', minutesAgo: 7, attachments: [Attachment(index: 0, mimeType: 'image/jpeg', name: 'peak.jpg', hasFull: true)]),
+          msg('m4', 'g', minutesAgo: 6, attachments: [
+            Attachment(index: 0, mimeType: 'application/pdf', name: 'map.pdf', size: 2 * 1024 * 1024, hasFull: true),
+          ]),
+          msg('m5', 'g', minutesAgo: 5, text: 'again https://example.com/trail'),
+          msg('m7', 'g', minutesAgo: 3, attachments: [Attachment(index: 0, mimeType: 'video/mp4', name: 'clip.mp4', hasFull: true)]),
         ],
-      }),
-    ]);
-    db.upsertMessages([
-      msg('m1', 1, text: 'no links here. just a sentence'),
-      msg('m2', 2, text: 'see https://example.com/trail and example.com/trail2'),
-      msg('m3', 3, media: [
-        {'id': 'P1', 'key': 'a2V5', 'mimeType': 'image/jpeg', 'name': 'peak.jpg'}
-      ]),
-      msg('m4', 4, media: [
-        {'id': 'F1', 'key': 'a2V5', 'mimeType': 'application/pdf', 'name': 'map.pdf', 'size': 2 * 1024 * 1024}
-      ]),
-      msg('m5', 5, text: 'again https://example.com/trail'),
-      msg('m6', 6, text: 'gone.example.org', status: 'deleted'),
-      msg('m7', 7, media: [
-        {'id': 'V1', 'key': 'a2V5', 'mimeType': 'video/mp4', 'name': 'clip.mp4'}
-      ]),
-    ]);
-  });
-  tearDown(() {
-    db.close();
-    dir.deleteSync(recursive: true);
-  });
+      })
+        ..historyComplete = complete;
 
-  AppState make() => AppState(FakeCore(), db, hasSession: true, dataDir: dir.path)
-    ..grabFrame = ((_, _) async => false)
-    ..dismissNotification = (id) async {};
-
-  test('the cache lists a chat\'s attachments and possible links, newest first, without deleted ones', () {
-    expect([for (final m in db.mediaMessages('g')) m.id], ['m7', 'm4', 'm3']);
-    expect([for (final m in db.maybeLinkMessages('g')) m.id], ['m5', 'm2']);
-    expect(db.mediaMessages('other'), isEmpty);
-  });
-
-  test('details open over the selected chat and close one step at a time', () async {
-    final s = make();
-    s.openDetails('g'); // no chat open: nothing to show details for
-    expect(s.detailsOpen, isFalse);
-    await s.select('g');
-    s.openDetails('g');
-    expect(s.paneIds, ['list:inbox', 'chat:g', 'details:g']);
-    s.goBack();
-    expect(s.paneIds, ['list:inbox', 'chat:g']);
-    s.openDetails('g');
-    await s.select('g'); // e.g. Show in Chat
-    expect(s.detailsOpen, isFalse);
-    s.dispose();
-  });
+  Future<(World, App)> pumpDetails(WidgetTester t, {bool complete = true, String id = 'g', VoidCallback? onBack}) async {
+    final w = world(complete: complete);
+    w.app.nav.select(id);
+    w.app.nav.openDetails(id);
+    final app = await pumpClassic(t, w, ChatDetails(convId: id, onBack: onBack ?? () {}), size: const Size(900, 1400));
+    await t.pump();
+    await t.pump();
+    return (w, app);
+  }
 
   testWidgets('clicking the chat header opens details', (t) async {
-    final s = make();
-    await t.runAsync(() => s.select('g'));
-    await t.pumpWidget(AppScope(
-      state: s,
-      child: const CupertinoApp(home: CupertinoPageScaffold(child: ConversationView(convId: 'g'))),
-    ));
-    await t.pump();
+    final w = world();
+    w.app.nav.select('g');
+    final app = await pumpClassic(t, w, const ConversationView(convId: 'g'));
     await t.tap(find.byKey(const ValueKey('conv-header')));
-    expect(s.detailsOpen, isTrue);
-    await t.pumpWidget(const SizedBox());
-    s.dispose();
+    expect(app.nav.detailsOpen, isTrue);
   });
 
   testWidgets('the page shows people, settings, and photos / files / links', (t) async {
-    await t.binding.setSurfaceSize(const Size(900, 1400));
-    addTearDown(() => t.binding.setSurfaceSize(null));
-    final s = make();
-    await t.runAsync(() => s.select('g'));
-    s.openDetails('g');
-    var back = 0;
-    await t.pumpWidget(AppScope(
-      state: s,
-      child: CupertinoApp(home: CupertinoPageScaffold(child: ChatDetails(convId: 'g', onBack: () => back++))),
-    ));
-    await t.pump();
+    final (w, app) = await pumpDetails(t);
     expect(find.text('Hiking'), findsOneWidget);
     expect(find.text('RCS group · 3 people'), findsOneWidget);
-    expect(find.text('Sam Lee'), findsOneWidget);
-    expect(find.text('+15550002'), findsOneWidget);
-    expect(find.text('Rename Group…'), findsOneWidget);
-    // Not downloaded in full: says the lists may be partial.
-    expect(find.byKey(const ValueKey('details-partial')), findsOneWidget);
-
-    // Settings act on the chat.
-    await t.tap(find.byKey(const ValueKey('details-mute')));
-    await t.pump();
-    expect(s.isMuted('g'), isTrue);
-
-    // Photos & Videos: the picture and the video.
+    expect(find.text('Ada Lovelace'), findsOneWidget);
+    expect(find.text('Left The Group'), findsNothing, reason: 'someone who left isn\'t listed as a member');
     expect(find.text('Photos & Videos (2)'), findsOneWidget);
-    expect(find.byKey(const ValueKey('details-media-m7-0')), findsOneWidget);
-    expect(find.byKey(const ValueKey('details-media-m3-1')), findsOneWidget);
+    expect(find.text('Files (1)'), findsOneWidget);
+    expect(find.text('Links (2)'), findsOneWidget, reason: 'the same link sent twice counts once');
+    expect(find.byKey(const ValueKey('details-partial')), findsNothing);
 
     await t.tap(find.text('Files (1)'));
-    await t.pumpAndSettle();
+    await t.pump();
     expect(find.text('map.pdf'), findsOneWidget);
-    expect(find.text('2.0 MB · Mar 4, 2026'), findsOneWidget);
-
-    // Links: each once (the repeat in m5 is the newest sighting), none from deleted messages.
     await t.tap(find.text('Links (2)'));
-    await t.pumpAndSettle();
-    expect(find.text('https://example.com/trail'), findsOneWidget);
-    expect(find.text('example.com/trail2'), findsOneWidget);
-    expect(find.textContaining('gone.example.org'), findsNothing);
-
-    // Right-click → Show in Chat goes back to the chat at that message.
-    await t.tap(find.text('example.com/trail2'), buttons: kSecondaryButton);
-    await t.pumpAndSettle();
-    await t.runAsync(() async {
-      await t.tap(find.text('Show in Chat'));
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    });
-    expect(s.detailsOpen, isFalse);
-    expect(s.highlightMessageId, 'm2');
-
-    await t.pumpWidget(const SizedBox());
-    await t.pump(const Duration(seconds: 4)); // the highlight timer
-    s.dispose();
-  });
-
-  testWidgets('the back button sits at the left edge, clear of the title; Escape goes back too', (t) async {
-    await t.binding.setSurfaceSize(const Size(900, 1400));
-    addTearDown(() => t.binding.setSurfaceSize(null));
-    final s = make();
-    await t.runAsync(() => s.select('g'));
-    s.openDetails('g');
-    await t.pumpWidget(AppScope(
-      state: s,
-      child: CupertinoApp(home: CupertinoPageScaffold(child: ChatDetails(convId: 'g', onBack: s.closeDetails))),
-    ));
     await t.pump();
-    final back = t.getRect(find.byKey(const ValueKey('details-back')));
-    final title = t.getRect(find.text('Details'));
-    expect(back.left, 0);
-    expect(back.right, lessThan(title.left));
-    await t.sendKeyEvent(LogicalKeyboardKey.escape);
-    expect(s.detailsOpen, isFalse);
-    s.dispose();
+    expect(find.textContaining('example.com/trail2'), findsOneWidget);
+
+    // The switches ask the engine, and show what it then says.
+    await t.tap(find.byKey(const ValueKey('details-mute')));
+    await soon(t);
+    expect(w.f.callsTo('setMuted').single, {'convId': 'g', 'on': true});
+    expect(app.chats.isMuted('g'), isTrue);
+    await t.tap(find.byKey(const ValueKey('details-pin')));
+    await soon(t);
+    expect(app.chats.isPinned('g'), isTrue);
+    expect(t.takeException(), isNull);
   });
 
-  testWidgets('phone layout: a rightward swipe on the page goes back to the chat', (t) async {
-    await t.binding.setSurfaceSize(const Size(400, 800));
-    addTearDown(() => t.binding.setSurfaceSize(null));
-    final s = make();
-    await t.runAsync(() => s.select('g'));
-    s.openDetails('g');
-    await t.pumpWidget(AppScope(
-      state: s,
-      child: CupertinoApp(
-        home: CupertinoPageScaffold(
-          child: ListenableBuilder(
-            listenable: s,
-            builder: (context, _) => PaneStack(
-              ids: s.paneIds,
-              onBack: s.goBack,
-              builder: (context, id) => id.startsWith('details:')
-                  ? ChatDetails(convId: 'g', onBack: s.goBack)
-                  : const SizedBox.expand(),
-            ),
-          ),
-        ),
-      ),
-    ));
-    await t.pumpAndSettle();
-    // From the middle of the page, well away from the screen edge.
-    await t.dragFrom(const Offset(200, 500), const Offset(260, 0));
-    await t.pumpAndSettle();
-    expect(s.detailsOpen, isFalse);
-    expect(s.selectedId, 'g');
-    s.dispose();
-  });
-
-  testWidgets('a fully downloaded chat shows no "partial" note; 1:1 chats show the number', (t) async {
-    db.saveBackfill(BackfillRow(convId: 'one', done: true));
-    db.upsertConversations([
-      Conversation({
-        'id': 'one',
-        'name': 'Ana Diaz',
-        'participants': [
-          {'id': 'me', 'isMe': true},
-          {'id': 'p2', 'name': 'Ana', 'number': '+15550002'},
-        ],
-      }),
-    ]);
-    final s = make();
-    await t.runAsync(() => s.select('one'));
-    await t.pumpWidget(AppScope(
-      state: s,
-      child: CupertinoApp(home: CupertinoPageScaffold(child: ChatDetails(convId: 'one', onBack: () {}))),
-    ));
+  testWidgets('a chat whose history is still downloading says the lists are partial; 1:1 chats show the number', (t) async {
+    await pumpDetails(t, complete: false);
+    expect(find.byKey(const ValueKey('details-partial')), findsOneWidget);
+    final w = world();
+    w.app.nav.select('one');
+    w.app.nav.openDetails('one');
+    await pumpClassic(t, w, ChatDetails(convId: 'one', onBack: () {}), size: const Size(900, 1400));
     await t.pump();
-    expect(find.byKey(const ValueKey('details-partial')), findsNothing);
-    expect(find.text('SMS/MMS · +15550002'), findsOneWidget);
-    expect(find.text('Rename Group…'), findsNothing);
-    expect(find.text('No photos or videos yet'), findsOneWidget);
-    await t.pumpWidget(const SizedBox());
-    s.dispose();
+    expect(find.text('RCS · +1555one'), findsOneWidget);
+  });
+
+  testWidgets('the back button and Escape go back', (t) async {
+    var back = 0;
+    await pumpDetails(t, onBack: () => back++);
+    await t.tap(find.byKey(const ValueKey('details-back')));
+    expect(back, 1);
+    expect(t.getTopLeft(find.byKey(const ValueKey('details-back'))).dx, lessThan(20));
+  });
+
+  // New in the rebuild.
+  testWidgets('search inside the conversation: hits replace the page; a tap opens the chat at the message', (t) async {
+    final (w, app) = await pumpDetails(t);
+    await t.enterText(find.byKey(const ValueKey('details-search')), 'trail');
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pump();
+    expect(w.f.callsTo('search').last, {'query': 'trail', 'convId': 'g', 'limit': 0});
+    expect(find.byKey(const ValueKey('details-hit-m5')), findsOneWidget);
+    expect(find.byKey(const ValueKey('details-hit-m2')), findsOneWidget);
+    expect(find.text('Photos & Videos (2)'), findsNothing, reason: 'while searching, the hits take the place of the rest');
+    expect(find.textContaining('Ada Lovelace'), findsOneWidget, reason: 'who said it');
+
+    await t.tap(find.byKey(const ValueKey('details-hit-m2')));
+    await t.pump();
+    expect(app.nav.selectedId, 'g');
+    expect(app.nav.detailsOpen, isFalse);
+    expect(app.nav.highlightMessageId, 'm2');
+  });
+
+  testWidgets('search inside the conversation: nothing found says so; clearing brings the page back', (t) async {
+    await pumpDetails(t);
+    await t.enterText(find.byKey(const ValueKey('details-search')), 'zebra');
+    await t.pump(const Duration(milliseconds: 200));
+    await t.pump();
+    expect(find.text('No messages found'), findsOneWidget);
+    await t.enterText(find.byKey(const ValueKey('details-search')), '');
+    await t.pump();
+    expect(find.text('Photos & Videos (2)'), findsOneWidget);
   });
 }

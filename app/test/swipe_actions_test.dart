@@ -1,7 +1,7 @@
 import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kmessage/ui/motion.dart';
-import 'package:kmessage/ui/swipe_actions.dart';
+import 'package:kmessage/ui/classic/motion.dart';
+import 'package:kmessage/ui/classic/swipe_actions.dart';
 
 void main() {
   late List<String> fired;

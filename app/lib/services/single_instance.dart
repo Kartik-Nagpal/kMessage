@@ -35,11 +35,14 @@ abstract final class SingleInstance {
       File(p.join(dataDir, 'show-request')).writeAsStringSync(DateTime.now().toIso8601String());
 
   /// Calls [onShow] whenever another launch asks this copy to show itself.
+  ///
+  /// If the folder can't be watched (the system is out of file watchers),
+  /// a second launch still exits; it just can't bring this window back.
   static StreamSubscription<FileSystemEvent> listenForShow(String dataDir, void Function() onShow) =>
       Directory(dataDir)
           .watch(events: FileSystemEvent.create | FileSystemEvent.modify)
           .where((e) => p.basename(e.path) == 'show-request')
-          .listen((_) => onShow());
+          .listen((_) => onShow(), onError: (Object _) {}, cancelOnError: true);
 
   static bool get held => _lock != null;
 }

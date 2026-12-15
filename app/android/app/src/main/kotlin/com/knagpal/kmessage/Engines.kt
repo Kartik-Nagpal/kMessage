@@ -65,6 +65,15 @@ object Engines {
                 )
             )
         }
+        MethodChannel(messenger, "kmessage/update").setMethodCallHandler { call, result ->
+            if (call.method != "install") return@setMethodCallHandler result.notImplemented()
+            val path = call.argument<String>("path") ?: ""
+            // Copying the file to the installer takes a moment: off the main thread.
+            Thread {
+                val why = Updater.install(app, path)
+                Handler(Looper.getMainLooper()).post { result.success(why) }
+            }.start()
+        }
         androidChannel = MethodChannel(messenger, "kmessage/android")
         androidChannel!!.setMethodCallHandler { call, result ->
             fun open(intent: Intent) {

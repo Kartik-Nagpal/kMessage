@@ -3,6 +3,7 @@ package com.knagpal.kmessage
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -19,6 +20,7 @@ import java.io.File
 class GmListener : NotificationListenerService() {
     override fun onListenerConnected() {
         instance = this
+        Updater.announce(this)
         // Android keeps an enabled listener's process running, so start
         // kMessage here (after a reboot or update) and keep its live
         // connection; Google Messages' notifications then only cover gaps.
@@ -37,7 +39,23 @@ class GmListener : NotificationListenerService() {
         if (instance === this) instance = null
     }
 
+    /**
+     * Debug builds only: a notification posted from adb stands in for one
+     * from Google Messages, so the whole wake-up (and when the notification
+     * is taken down) can be tried without a real message:
+     *   adb shell cmd notification post -t Test kmessage-test-wake hello
+     */
+    private fun testWake(sbn: StatusBarNotification): Boolean {
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!debuggable || sbn.packageName != "com.android.shell" || sbn.tag != "kmessage-test-wake") return false
+        Log.d(TAG, "test notification: waking kMessage")
+        synchronized(pending) { pending.add(sbn.key) }
+        SyncService.start(this)
+        return true
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (testWake(sbn)) return
         if (sbn.packageName != GM || sbn.isOngoing) return
         if (!paired()) return
         val n = sbn.notification
