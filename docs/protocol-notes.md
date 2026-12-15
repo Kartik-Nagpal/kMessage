@@ -156,6 +156,10 @@ Already known from kMessage itself (numbers are under "Measurements from 0.2" be
 - A chat list of 20 is answered in about 1.1 s, of 150 in about 3.2 s; a 50-message page in about
   350 ms.
 - Replayed events after a reconnect are flagged old, unreliable, and can arrive newest first.
+- The phone answers a request over the long poll that is open when it answers, not the one that was
+  open when it was asked. A request sent just before a reconnect is answered on the new long poll;
+  libgm matches it only if the same client is still waiting for it (0.2's phone logs, 2026-12-12:
+  37 answers dropped as "Got unexpected response" in 37 hours, each a 60 s timeout).
 
 ### Observed in the live capture (Chrome 158, 2026-12-11)
 
