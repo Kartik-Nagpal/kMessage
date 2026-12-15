@@ -24,6 +24,8 @@ type Client interface {
 
 	Connect(ctx context.Context) error
 	Disconnect()
+	// Reconnect replaces a connection that may be dead. Requests already
+	// waiting for the phone's answer keep waiting and get it on the new one.
 	Reconnect(ctx context.Context) error
 	// Reactivate makes this device the one the phone pushes updates to.
 	Reactivate(ctx context.Context) error

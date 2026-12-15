@@ -235,13 +235,31 @@ func (c *Core) Disconnect() {
 	c.setState(StateDisconnected, "")
 }
 
-// Reconnect drops the connection and opens a fresh one (with a new long
-// poll, which makes libgm request the updates it missed). Used when Android
-// wakes the app: a backgrounded app's sockets are often already dead while
-// libgm is still waiting out its retry backoff.
+// Reconnect drops the long poll and opens a fresh one (which makes libgm
+// request the updates it missed). Used when Android wakes the app: a
+// backgrounded app's sockets are often already dead while libgm is still
+// waiting out its retry backoff.
+//
+// It keeps the same libgm client. The phone answers every request over the
+// long poll, and the client matches each answer to the request waiting for
+// it. Replacing the client (Disconnect then Connect) stranded the requests
+// made just before or during the swap: a chat being opened as the app woke
+// sent its fetch on the old client, the answer came back on the new one with
+// nobody waiting for it ("Got unexpected response"), and the fetch hung for
+// its full timeout before failing with "context deadline exceeded".
 func (c *Core) Reconnect(ctx context.Context) error {
-	c.Disconnect()
-	return c.Connect(ctx)
+	c.mu.Lock()
+	cli := c.cli
+	c.mu.Unlock()
+	if cli == nil {
+		return c.Connect(ctx)
+	}
+	c.setState(StateConnecting, "")
+	// A failure also arrives as ListenFatalError, which sets the state.
+	if err := cli.Reconnect(ctx); err != nil {
+		return fmt.Errorf("reconnect: %w", err)
+	}
+	return nil
 }
 
 // Pair performs Google-account ("Gaia") pairing using browser cookies. The
@@ -272,7 +290,7 @@ func (c *Core) PairWithContexts(ctx, connCtx context.Context, cookies map[string
 	if err := cli.FetchConfig(ctx); err != nil {
 		return fmt.Errorf("fetch config (are the cookies valid?): %w", err)
 	}
-	e, sess, err := cli.StartGaiaPairing(ctx, ctx)
+	e, sess, err := cli.StartGaiaPairing(ctx, ctx, nil)
 	if err != nil {
 		cli.Disconnect()
 		return explainPairError(err)
@@ -371,7 +389,10 @@ func (c *Core) saveSession() {
 // again helps. Anything else is worth retrying.
 func isReauthError(err error) bool {
 	if errors.Is(err, events.ErrRequestedEntityNotFound) || errors.Is(err, libgm.ErrNoCookies) ||
-		errors.Is(err, events.ErrInvalidCredentials) {
+		errors.Is(err, events.ErrInvalidCredentials) ||
+		// libgm gives up on a pairing the phone keeps rejecting; only a
+		// new sign-in fixes either.
+		errors.Is(err, libgm.ErrPairingKeysRejected) || errors.Is(err, libgm.ErrPairingPermissionDenied) {
 		return true
 	}
 	var httpErr events.HTTPError
