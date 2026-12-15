@@ -290,7 +290,7 @@ func (c *Core) PairWithContexts(ctx, connCtx context.Context, cookies map[string
 	if err := cli.FetchConfig(ctx); err != nil {
 		return fmt.Errorf("fetch config (are the cookies valid?): %w", err)
 	}
-	e, sess, err := cli.StartGaiaPairing(ctx, ctx)
+	e, sess, err := cli.StartGaiaPairing(ctx, ctx, nil)
 	if err != nil {
 		cli.Disconnect()
 		return explainPairError(err)
@@ -389,7 +389,10 @@ func (c *Core) saveSession() {
 // again helps. Anything else is worth retrying.
 func isReauthError(err error) bool {
 	if errors.Is(err, events.ErrRequestedEntityNotFound) || errors.Is(err, libgm.ErrNoCookies) ||
-		errors.Is(err, events.ErrInvalidCredentials) {
+		errors.Is(err, events.ErrInvalidCredentials) ||
+		// libgm gives up on a pairing the phone keeps rejecting; only a
+		// new sign-in fixes either.
+		errors.Is(err, libgm.ErrPairingKeysRejected) || errors.Is(err, libgm.ErrPairingPermissionDenied) {
 		return true
 	}
 	var httpErr events.HTTPError

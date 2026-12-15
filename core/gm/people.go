@@ -45,7 +45,7 @@ func (c *Core) ListContacts(ctx context.Context) ([]Contact, error) {
 	if err != nil {
 		return nil, err
 	}
-	resp, err := cli.ListContacts(ctx)
+	resp, err := cli.ListContacts(ctx, "") // first page only
 	if err != nil {
 		return nil, err
 	}

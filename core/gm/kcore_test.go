@@ -251,6 +251,9 @@ func TestIsReauthError(t *testing.T) {
 		{"no cookies", libgm.ErrNoCookies, true},
 		{"401", status(401), true},
 		{"403", status(403), true},
+		// As libgm raises them, through ListenFatalError.
+		{"phone's data keeps failing to decrypt", fmt.Errorf("%w: 10 data events in a row failed to decrypt", libgm.ErrPairingKeysRejected), true},
+		{"phone keeps refusing requests", fmt.Errorf("%w: %w", libgm.ErrPairingPermissionDenied, status(403)), true},
 		// Worth retrying: the session itself is fine.
 		{"500", status(500), false},
 		{"network", errors.New("dial tcp: i/o timeout"), false},
