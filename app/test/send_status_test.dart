@@ -16,6 +16,8 @@ class FakeCore extends Kcore {
   final ctrl = StreamController<Map<String, dynamic>>.broadcast(sync: true);
   final calls = <(String, Map<String, dynamic>)>[];
   final sends = <Completer<dynamic>>[];
+  /// What fetchMessages returns.
+  List<Map<String, dynamic>> history = [];
   @override
   Stream<Map<String, dynamic>> get events => ctrl.stream;
   @override
@@ -27,24 +29,24 @@ class FakeCore extends Kcore {
       return c.future;
     }
     if (method == 'reactivate') scheduleMicrotask(() => ctrl.add({'kind': 'state', 'state': 'connected'}));
-    return method == 'fetchMessages' ? {'messages': []} : null;
+    return method == 'fetchMessages' ? {'messages': history} : null;
   }
 
   Map<String, dynamic> lastSend() => calls.lastWhere((c) => c.$1.startsWith('send')).$2;
-  void echo(String tmpId, String status, {String id = 'real', String text = 'hi'}) => ctrl.add({
-        'kind': 'message',
-        'message': {
-          'id': id,
-          'tmpId': tmpId,
-          'conversationId': 'c',
-          'fromMe': true,
-          'status': status,
-          'text': text,
-          'transport': 'rcs',
-          'timestamp': DateTime.now().toUtc().toIso8601String(),
-        },
-      });
+  void echo(String tmpId, String status, {String id = 'real', String text = 'hi'}) =>
+      ctrl.add({'kind': 'message', 'message': sentMessage(tmpId, status, id: id, text: text)});
 }
+
+Map<String, dynamic> sentMessage(String tmpId, String status, {String id = 'real', String text = 'hi'}) => {
+      'id': id,
+      'tmpId': tmpId,
+      'conversationId': 'c',
+      'fromMe': true,
+      'status': status,
+      'text': text,
+      'transport': 'rcs',
+      'timestamp': DateTime.now().toUtc().toIso8601String(),
+    };
 
 Future<void> tick() => Future<void>.delayed(Duration.zero);
 
@@ -156,6 +158,39 @@ void main() {
     expect(s.thread('c')!.messages.single.status, 'sent');
     expect(db.outbox('c'), isEmpty);
     s.dispose();
+  });
+
+  test('a send that timed out but history shows delivered: no Try Again copy, also after a restart', () async {
+    final core = FakeCore();
+    final s = make(core);
+    final sent = s.sendText('c', 'hi');
+    await tick();
+    final tmpId = core.lastSend()['tmpId'] as String;
+    core.sends.single.completeError(KcoreException('sendText', 'timeout'));
+    await sent;
+    expect(db.outbox('c'), hasLength(1));
+    // No echo; the next history fetch has it.
+    core.history = [sentMessage(tmpId, 'delivered')];
+    await s.select('c');
+    expect(s.thread('c')!.messages.single.status, 'delivered');
+    expect(db.outbox('c'), isEmpty);
+    s.dispose();
+
+    // Restart (offline): only the delivered message.
+    final s2 = make(FakeCore());
+    await s2.select('c');
+    expect([for (final m in s2.thread('c')!.messages) (m.id, m.status)], [('real', 'delivered')]);
+    s2.dispose();
+  });
+
+  test('an outbox row left behind for a message that was sent is not shown', () {
+    final failed = Message.pending(tmpId: 't1', convId: 'c', text: 'hi');
+    db.saveOutbox(Message({...failed.json, 'status': 'failed'}));
+    // Stored as sent by a version that didn't clear the outbox.
+    db.upsertMessages([Message(sentMessage('t1', 'delivered'))]);
+    db.saveOutbox(Message({...failed.json, 'status': 'failed'}));
+    expect(db.outbox('c'), isEmpty);
+    expect(db.outbox(), isEmpty);
   });
 
   test('Delete drops a failed message for good', () async {

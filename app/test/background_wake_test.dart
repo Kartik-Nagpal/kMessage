@@ -14,12 +14,18 @@ class FakeCore extends Kcore {
   final ctrl = StreamController<Map<String, dynamic>>.broadcast(sync: true);
   final calls = <String>[];
   bool failReconnect = false;
+  bool failList = false;
+  final failFetch = <String>{};
+  List<Map<String, dynamic>>? listed;
   @override
   Stream<Map<String, dynamic>> get events => ctrl.stream;
   @override
   Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async {
     calls.add(method);
     if (method == 'reconnect' && failReconnect) throw KcoreException(method, 'offline');
+    if (method == 'listConversations' && failList) throw KcoreException(method, 'offline');
+    if (method == 'listConversations') return listed;
+    if (method == 'fetchMessages' && failFetch.contains(params['convId'])) throw KcoreException(method, 'offline');
     // Taking the session back: Google answers with BROWSER_ACTIVE.
     if (method == 'reactivate') scheduleMicrotask(() => ctrl.add({'kind': 'state', 'state': 'connected'}));
     return method == 'fetchMessages' ? {'messages': []} : null;
@@ -126,14 +132,19 @@ void main() {
 
   group('wake', () {
     late List<String> native;
+    late List<Object?> drainedUpTo;
+    late int pending; // the listener's newest notification number
     late MethodChannel wake, android;
     setUp(() {
       native = [];
+      drainedUpTo = [];
+      pending = 3;
       wake = const MethodChannel('test/wake');
       android = const MethodChannel('test/android');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(wake, (c) async {
         native.add(c.method);
-        return null;
+        if (c.method == 'drained') drainedUpTo.add((c.arguments as Map)['upTo']);
+        return c.method == 'pendingMark' ? pending : null;
       });
     });
 
@@ -144,7 +155,7 @@ void main() {
       s.conn = ConnState.connected; // stale: no events for a long time
       await b.onWake();
       expect(core.calls, contains('reconnect'));
-      expect(native, ['drained', 'syncDone']);
+      expect(native, ['pendingMark', 'drained', 'syncDone']);
     });
 
     test('session held by another device: takes it, catches up, no reconnect', () async {
@@ -159,7 +170,7 @@ void main() {
       expect(core.calls, contains('reactivate'));
       expect(core.calls, isNot(contains('reconnect')));
       expect(core.calls, contains('listConversations')); // the catch-up
-      expect(native, ['drained', 'syncDone']);
+      expect(native, ['pendingMark', 'drained', 'syncDone']);
       s.dispose();
     });
 
@@ -172,7 +183,7 @@ void main() {
       await Future.wait([b.onWake(), b.onWake(), b.onWake()]);
       expect(core.calls, isNot(contains('reconnect')));
       // The later wakes may be for messages the first fetch missed.
-      expect(native, ['drained', 'drained', 'syncDone']);
+      expect(native, ['pendingMark', 'drained', 'pendingMark', 'drained', 'syncDone']);
     });
 
     test('failed reconnect keeps Google\'s notification', () async {
@@ -182,6 +193,51 @@ void main() {
       await b.onWake();
       // Google's notification stays, but the sync service is told to stop.
       expect(native, ['syncDone']);
+    });
+
+    test('dismisses only the notifications posted before the fetch', () async {
+      final core = FakeCore();
+      final s = make(core, []);
+      final b = AndroidBridge(s, wake: wake, android: android, settle: Duration.zero);
+      s.conn = ConnState.connected;
+      s.lastEventAt = DateTime.now();
+      pending = 7;
+      await b.onWake();
+      expect(drainedUpTo, [7]);
+      s.dispose();
+    });
+
+    test('chat list fetch fails: keeps Google\'s notifications', () async {
+      final core = FakeCore()..failList = true;
+      final s = make(core, []);
+      final b = AndroidBridge(s, wake: wake, android: android, settle: Duration.zero);
+      s.conn = ConnState.connected;
+      s.lastEventAt = DateTime.now();
+      await b.onWake();
+      expect(core.calls, contains('listConversations'));
+      expect(native, ['pendingMark', 'syncDone']);
+      s.dispose();
+    });
+
+    test('an unread chat\'s messages fail to load: keeps Google\'s notifications', () async {
+      final core = FakeCore()
+        ..failFetch.add('c')
+        ..listed = [
+          {
+            'id': 'c',
+            'name': 'Chat',
+            'unread': true,
+            'lastMessageAt': DateTime.now().add(const Duration(seconds: 1)).toUtc().toIso8601String(),
+          }
+        ];
+      final s = make(core, []);
+      final b = AndroidBridge(s, wake: wake, android: android, settle: Duration.zero);
+      s.conn = ConnState.connected;
+      s.lastEventAt = DateTime.now();
+      await b.onWake();
+      expect(core.calls, contains('fetchMessages'));
+      expect(native, ['pendingMark', 'syncDone']);
+      s.dispose();
     });
   });
 }

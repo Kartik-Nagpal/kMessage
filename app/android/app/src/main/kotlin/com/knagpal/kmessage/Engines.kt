@@ -44,8 +44,10 @@ object Engines {
         wakeChannel = MethodChannel(messenger, "kmessage/wake").also {
             it.setMethodCallHandler { call, result ->
                 when (call.method) {
-                    // Dart caught up after a wake: Google's notifications can go.
-                    "drained" -> GmListener.dismissPending()
+                    // Taken before a catch-up fetches: the notifications it will cover.
+                    "pendingMark" -> return@setMethodCallHandler result.success(GmListener.pendingMark())
+                    // Dart caught up after a wake: Google's notifications up to the mark can go.
+                    "drained" -> (call.argument<Number>("upTo"))?.let { GmListener.dismissPending(it.toLong()) }
                     // The catch-up is over, whether it worked or not.
                     "syncDone" -> SyncService.stop()
                 }

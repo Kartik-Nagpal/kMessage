@@ -182,7 +182,7 @@ void main() {
     expect([...core1.sent, ...core2.sent], ['once']);
   });
 
-  test('a failed scheduled send goes back to the review list', () async {
+  test('a failed scheduled send waits for Try Again in the chat, once', () async {
     final core = FailingCore();
     final now = DateTime(2026, 11, 21, 9, 0);
     final s = AppState(core, db, hasSession: false, dataDir: dir.path)
@@ -190,8 +190,27 @@ void main() {
       ..startedAt = now;
     s.scheduleText('c', 'important', now.add(const Duration(minutes: 1)));
     await s.runScheduler(now: now.add(const Duration(minutes: 2)));
-    expect(s.overdueScheduled.single.text, 'important');
-    expect(db.scheduled().single.text, 'important', reason: 'kept on disk too');
+    final failed = s.thread('c')!.messages.single;
+    expect((failed.text, failed.status), ('important', 'failed'));
+    expect(db.outbox('c').single.text, 'important', reason: 'kept on disk too');
+    // Not also back in the schedule: one retry, not two.
+    expect(s.overdueScheduled, isEmpty);
+    expect(db.scheduled(), isEmpty);
+  });
+
+  test('Send Now on an overdue message that fails leaves one retry', () async {
+    final core = FailingCore();
+    final now = DateTime(2026, 11, 21, 9, 0);
+    db.addScheduled('c', 'late', now.subtract(const Duration(hours: 1)));
+    final s = AppState(core, db, hasSession: false, dataDir: dir.path)
+      ..conn = ConnState.connected
+      ..startedAt = now;
+    await s.runScheduler(now: now);
+    final overdue = s.overdueScheduled.single;
+    await s.sendScheduledNow(overdue.id);
+    expect(s.overdueScheduled, isEmpty);
+    expect(db.scheduled(), isEmpty);
+    expect(db.outbox('c').single.text, 'late');
   });
 
   testWidgets('Send Later dialog fits at 140% text', (t) async {
