@@ -27,10 +27,12 @@ Map<String, dynamic> person(String id, String name, String number) =>
 class FakeCore extends Kcore {
   FakeCore() : super.forTesting();
   final calls = <Map<String, dynamic>>[];
+  final offline = <String>{};
 
   @override
   Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async {
     calls.add({'method': method, ...params});
+    if (offline.contains(method)) throw KcoreException(method, 'offline');
     switch (method) {
       case 'listContacts':
         return [
@@ -86,6 +88,21 @@ void main() {
     expect(core2.calls.where((c) => c['method'] == 'listContacts'), isEmpty);
     expect(s2.contacts.map((c) => c.name), contains('Phone Only'));
   });
+
+  for (final failing in [
+    {'listContacts'},
+    {'listTopContacts'},
+    {'listContacts', 'listTopContacts'},
+  ]) {
+    test('contacts that fail to load ($failing) are a quiet retry later, not an uncaught error', () async {
+      final core = FakeCore()..offline.addAll(failing);
+      final s = AppState(core, db, hasSession: false, dataDir: dir.path)..conn = ConnState.connected;
+      await expectLater(s.refreshContacts(force: true), completes);
+      await pumpEventQueue(); // the other request's failure must not surface either
+      expect(db.getKv('contacts'), isNull);
+      expect([for (final c in s.contacts) c.name], ['Alice Smith', 'Bob Jones']);
+    });
+  }
 
   test('startConversation creates the chat, selects it and sends the first message', () async {
     final core = FakeCore();

@@ -92,6 +92,8 @@ key. Settings → Account → **Sign-in storage** shows which it is.
   keyring and restart.
 - **Key gone** (keyring wiped, app data restored to another phone): the session can't be read,
   and kMessage asks you to sign in again.
+- **File damaged** (truncated, say by a crash or a full disk): kMessage asks you to sign in
+  again, whether or not the keyring is available; signing in replaces the file.
 
 The app uses the same data dir as kcli (`~/.local/share/kmessage`), so it reuses the kcli pairing.
 Set `KMESSAGE_DATA_DIR=/some/dir` to run with a separate (unpaired) state.
@@ -114,7 +116,7 @@ Logs: `~/.local/share/kmessage/kcore.log`. Cache: `cache.db` in the same dir.
 | Video in a message | click / tap ▶ | downloads it and plays full screen (Space play/pause · Esc or swipe down closes) |
 | Audio in a message (a voice message, a song) | click / tap ▶ | downloads it and plays in the bubble; click or drag along the bar to jump. One clip plays at a time. A format kMessage can't play shows **Open in another app** |
 | Composer, RCS chat, nothing typed or attached | click / tap the microphone | records a voice message: ✕ cancels, ■ stops and puts the clip with the thumbnails (▶ there plays it back), and it goes with Send |
-| Composer, RCS chat, nothing typed or attached | hold the microphone | records while held and **sends when you let go**; slide away from the button (it turns grey) and let go to cancel. A press shorter than half a second is a tap, so it never sends by itself |
+| Composer, RCS chat, nothing typed or attached | hold the microphone | records while held and **sends when you let go**; slide away from the button (it turns grey) and let go to cancel; where you let go decides. A press shorter than half a second is a tap, so it never sends by itself, and a press the system interrupts (a scroll, a system gesture) never sends |
 | Link in a message | click / tap | opens in your browser (emails open your mail app) |
 | Composer | `+` | attach photos, videos or files: they wait as thumbnails above the text box (scroll sideways, ✕ removes one) and go with Send |
 | Open chat (desktop) | drag files, or a picture from a web page, onto it | "Drop to attach": they join the thumbnails above the text box |

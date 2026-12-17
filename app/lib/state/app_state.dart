@@ -1673,7 +1673,10 @@ class AppState extends ChangeNotifier {
     }
     if (conn != ConnState.connected) return;
     try {
-      final (allRes, topRes) = await (core.call('listContacts'), core.call('listTopContacts')).wait;
+      // Both at once. Future.wait rethrows the first failure as it is (a
+      // record's .wait would wrap it in a ParallelWaitError, past the
+      // handler below) and keeps the other's from going unhandled.
+      final [allRes, topRes] = await Future.wait([core.call('listContacts'), core.call('listTopContacts')]);
       final all = allRes as List? ?? const [];
       final top = topRes as List? ?? const [];
       _phoneContacts = [for (final c in all) Contact.fromJson(c as Map<String, dynamic>)];

@@ -204,3 +204,37 @@ func TestTrimLog(t *testing.T) {
 		t.Fatalf("kept %d bytes: %q", len(got), got)
 	}
 }
+
+func TestDamagedSessionAsksToPairAgain(t *testing.T) {
+	for _, keyring := range []bool{false, true} {
+		dir := t.TempDir()
+		s := NewSessionStore(dir)
+		if keyring {
+			s.Keys = &fakeKeys{}
+		}
+		if err := s.Save(sessionWith("x")); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(s.Path)
+		if err := os.WriteFile(s.Path, data[:len(data)/2], 0o600); err != nil { // truncated
+			t.Fatal(err)
+		}
+		if _, err := s.Load(); !errors.Is(err, ErrSessionCorrupt) {
+			t.Fatalf("keyring=%v: load: %v", keyring, err)
+		}
+		// Even with the keyring locked: the file itself is the problem.
+		c := New(dir, testLog())
+		c.Store.Keys = &fakeKeys{down: errors.New("keyring is locked")}
+		if err := c.Connect(t.Context()); !errors.Is(err, ErrSessionCorrupt) || c.State() != StateReauthRequired {
+			t.Fatalf("keyring=%v: connect: %v, state %s", keyring, err, c.State())
+		}
+		// Pairing again replaces it.
+		c.Store.Keys = s.Keys
+		if err := c.Store.Save(sessionWith("new")); err != nil {
+			t.Fatalf("keyring=%v: save over damaged file: %v", keyring, err)
+		}
+		if sid(t, c.Store) != "new" {
+			t.Fatalf("keyring=%v: not replaced", keyring)
+		}
+	}
+}

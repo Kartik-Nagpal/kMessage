@@ -205,8 +205,9 @@ func (c *Core) HasSession() bool {
 // lifetime of the long-poll connection, so pass a long-lived context.
 func (c *Core) Connect(ctx context.Context) error {
 	ad, err := c.Store.Load()
-	if errors.Is(err, ErrSessionKey) {
-		// The file is there but nothing can read it any more.
+	if errors.Is(err, ErrSessionKey) || errors.Is(err, ErrSessionCorrupt) {
+		// The file is there but nothing can read it any more: pair again.
+		// (A locked keyring, ErrSessionLocked, is only an error to retry.)
 		c.setState(StateReauthRequired, err.Error())
 		return err
 	} else if err != nil {

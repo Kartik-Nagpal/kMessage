@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/gestures.dart' show PointerUpEvent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kmessage/core_bridge/kcore.dart';
 import 'package:kmessage/data/db.dart';
@@ -412,6 +413,76 @@ void recordingTests() {
     expect(rec.log, ['start', 'cancel']);
     expect(sentFiles(), isEmpty);
     expect(s.attachments('c'), isEmpty);
+  });
+
+  testWidgets('slide away before the press is a hold, release after: cancelled', (t) async {
+    final s = make();
+    await pumpChat(t, s);
+    final start = t.getCenter(mic);
+    final g = await t.startGesture(start);
+    await t.pump(const Duration(milliseconds: 100));
+    await g.moveTo(start + const Offset(-120, 0)); // before 500 ms
+    await t.pump(const Duration(seconds: 1)); // no move since
+    expect(find.text('Release to cancel'), findsOneWidget);
+    await g.up();
+    await t.pump();
+    expect(rec.log, ['start', 'cancel']);
+    expect(sentFiles(), isEmpty);
+  });
+
+  testWidgets('a hold released away from the button, with no move reported first: cancelled', (t) async {
+    final s = make();
+    await pumpChat(t, s);
+    final start = t.getCenter(mic);
+    final ptr = TestPointer(7);
+    await t.sendEventToBinding(ptr.down(start));
+    await t.pump(const Duration(seconds: 1));
+    // The release is the first report of the pointer's new place.
+    await t.sendEventToBinding(PointerUpEvent(pointer: 7, position: start + const Offset(-150, 0)));
+    await t.pump();
+    expect(rec.log, ['start', 'cancel']);
+    expect(sentFiles(), isEmpty);
+  });
+
+  testWidgets('the system cancelling a held press never sends it', (t) async {
+    final s = make();
+    await pumpChat(t, s);
+    final g = await t.startGesture(t.getCenter(mic));
+    await t.pump(const Duration(seconds: 2));
+    await g.cancel();
+    await t.pump();
+    expect(rec.log, ['start', 'cancel']);
+    expect(sentFiles(), isEmpty);
+    expect(s.attachments('c'), isEmpty);
+    expect(find.byKey(const ValueKey('recording-bar')), findsNothing);
+  });
+
+  testWidgets('the system cancelling a quick press drops its recording', (t) async {
+    final s = make();
+    await pumpChat(t, s);
+    final g = await t.startGesture(t.getCenter(mic));
+    await t.pump(const Duration(milliseconds: 100));
+    await g.cancel();
+    await t.pump(const Duration(seconds: 1));
+    expect(rec.log, ['start', 'cancel']);
+    expect(sentFiles(), isEmpty);
+    expect(find.byKey(const ValueKey('recording-bar')), findsNothing);
+  });
+
+  testWidgets('the system cancelling the Stop press keeps the tap recording going', (t) async {
+    final s = make();
+    await pumpChat(t, s);
+    await t.tap(mic);
+    await t.pump(const Duration(seconds: 1));
+    final g = await t.startGesture(t.getCenter(mic));
+    await t.pump();
+    await g.cancel();
+    await t.pump();
+    expect(rec.log, ['start']);
+    expect(sentFiles(), isEmpty);
+    expect(find.byKey(const ValueKey('recording-bar')), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('record-cancel')));
+    await t.pump();
   });
 
   testWidgets('a quick press never sends: it becomes a tap recording', (t) async {

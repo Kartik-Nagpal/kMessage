@@ -1154,9 +1154,13 @@ class _ComposerState extends State<_Composer> {
   StreamSubscription<double>? _recLevelSub;
   bool _micDown = false;
   bool _pressStartedRec = false;
-  Offset _micOrigin = Offset.zero;
+  Offset _micOrigin = Offset.zero, _micAt = Offset.zero;
   DateTime _micDownAt = DateTime(0);
   bool _cancelArmed = false;
+
+  /// The press that started a recording was taken by the system (pointer
+  /// cancel) before the recorder was running: drop it once it is.
+  bool _dropOnStart = false;
 
   bool get _recording => _rec != _Rec.idle;
 
@@ -1166,32 +1170,56 @@ class _ComposerState extends State<_Composer> {
   void _micPointerDown(PointerDownEvent e) {
     if (e.kind == PointerDeviceKind.mouse && e.buttons != kPrimaryButton) return;
     _micDown = true;
-    _micOrigin = e.position;
+    _micOrigin = _micAt = e.position;
     _micDownAt = clock.now();
     _cancelArmed = false;
+    _dropOnStart = false;
     _pressStartedRec = _rec == _Rec.idle;
     if (_pressStartedRec) _beginRecording();
   }
 
+  /// The pointer is far enough from where it went down to cancel a hold.
+  bool get _slidAway => (_micAt - _micOrigin).distance > _cancelDistance;
+
   void _micPointerMove(PointerMoveEvent e) {
-    if (!_holding || _rec != _Rec.recording) return;
-    final armed = (e.position - _micOrigin).distance > _cancelDistance;
+    if (!_micDown) return;
+    // Followed from the start, so sliding away before the press counts as
+    // a hold still cancels.
+    _micAt = e.position;
+    if (!_pressStartedRec || _rec != _Rec.recording) return;
+    final armed = _slidAway;
     if (armed == _cancelArmed) return;
-    armed ? Haptics.arm() : Haptics.tick();
+    if (_holding) armed ? Haptics.arm() : Haptics.tick();
     setState(() => _cancelArmed = armed);
   }
 
-  void _micPointerUp(PointerEvent e) {
+  void _micPointerUp(PointerUpEvent e) {
     if (!_micDown) return;
     final held = _holding;
     _micDown = false;
+    _micAt = e.position; // where it was let go decides, not the last move
     if (_rec != _Rec.recording) return; // still starting: it carries on as a tap
     if (!_pressStartedRec) {
       _finishRecording(send: false); // Stop: into the tray
     } else if (held) {
-      _cancelArmed ? _cancelRecording() : _finishRecording(send: true);
+      _slidAway ? _cancelRecording() : _finishRecording(send: true);
     } else {
       setState(() {}); // a tap: keeps recording, now with Cancel and Stop
+    }
+  }
+
+  /// The system took the press (a scroll, a system gesture, the app losing
+  /// focus): never a send. A recording this press started is dropped; one
+  /// running from an earlier tap carries on.
+  void _micPointerCancel(PointerCancelEvent e) {
+    if (!_micDown) return;
+    _micDown = false;
+    if (!_pressStartedRec) {
+      setState(() {});
+    } else if (_rec == _Rec.recording) {
+      _cancelRecording();
+    } else if (_rec == _Rec.starting) {
+      _dropOnStart = true;
     }
   }
 
@@ -1217,9 +1245,11 @@ class _ComposerState extends State<_Composer> {
       setState(() => _rec = _Rec.idle);
       return;
     }
-    if (!mounted) {
+    if (!mounted || _dropOnStart) {
+      _dropOnStart = false;
       await s.recorder.cancel();
       s.discardVoice(path);
+      if (mounted) setState(() => _rec = _Rec.idle);
       return;
     }
     Haptics.arm();
@@ -1242,6 +1272,7 @@ class _ComposerState extends State<_Composer> {
       _rec = _Rec.recording;
       _recElapsed = Duration.zero;
       _recLevel = 0;
+      _cancelArmed = _micDown && _slidAway; // slid while it was starting
     });
   }
 
@@ -1574,7 +1605,7 @@ class _ComposerState extends State<_Composer> {
                   onPointerDown: _micPointerDown,
                   onPointerMove: _micPointerMove,
                   onPointerUp: _micPointerUp,
-                  onPointerCancel: _micPointerUp,
+                  onPointerCancel: _micPointerCancel,
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 120),
                     width: 32,
@@ -1584,7 +1615,7 @@ class _ComposerState extends State<_Composer> {
                     decoration: BoxDecoration(
                       color: !_recording
                           ? KColors.incomingBubble.resolveFrom(context)
-                          : (_cancelArmed ? KColors.secondaryText.resolveFrom(context) : const Color(0xFFFF453A)),
+                          : (holding && _cancelArmed ? KColors.secondaryText.resolveFrom(context) : const Color(0xFFFF453A)),
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
