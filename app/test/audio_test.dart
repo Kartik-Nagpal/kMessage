@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
-import 'package:flutter/gestures.dart' show PointerUpEvent;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kmessage/core_bridge/kcore.dart';
 import 'package:kmessage/data/db.dart';

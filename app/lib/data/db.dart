@@ -100,9 +100,12 @@ class LocalDb {
 
   void deleteOutbox(String tmpId) => _db.execute('DELETE FROM outbox WHERE tmp_id = ?', [tmpId]);
 
-  /// Failed sends, for one chat or (null) all of them.
+  /// Failed sends, for one chat or (null) all of them. Rows the phone has
+  /// since shown as sent (left by older versions) are skipped.
   List<Message> outbox([String? convId]) => _msgs(
-      'SELECT json FROM outbox${convId == null ? '' : ' WHERE conv_id = ?'}', [?convId]);
+      'SELECT json FROM outbox o WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.conv_id = o.conv_id AND m.tmp_id = o.tmp_id)'
+      '${convId == null ? '' : ' AND conv_id = ?'}',
+      [?convId]);
 
   // ------------------------------------------------------------ scheduled
 
@@ -171,6 +174,10 @@ class LocalDb {
     final ftsDel = _db.prepare('DELETE FROM messages_fts WHERE rowid = ?');
     final ftsIns = _db.prepare('INSERT INTO messages_fts(rowid, text) VALUES (?, ?)');
     final prev = _db.prepare('SELECT json FROM messages WHERE id = ?');
+    // A failed send the phone has since shown as sent (it went through
+    // after the request timed out): its Try Again copy goes, whichever
+    // path brought the message (live echo, history page, backfill).
+    final sent = _db.prepare('DELETE FROM outbox WHERE tmp_id = ?');
     _db.execute('BEGIN');
     try {
       for (var m in msgs) {
@@ -185,6 +192,7 @@ class LocalDb {
             [m.id, m.conversationId, m.timestamp.microsecondsSinceEpoch, m.tmpId, jsonEncode(m.json)]).first.columnAt(0);
         ftsDel.execute([rowid]);
         if (_indexable(m)) ftsIns.execute([rowid, m.text]);
+        if (m.tmpId.isNotEmpty) sent.execute([m.tmpId]);
       }
       _db.execute('COMMIT');
       messageWrites++;
@@ -196,6 +204,7 @@ class LocalDb {
       ftsDel.close();
       ftsIns.close();
       prev.close();
+      sent.close();
     }
   }
 

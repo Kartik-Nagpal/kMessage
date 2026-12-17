@@ -492,9 +492,6 @@ class AppState extends ChangeNotifier {
 
   Future<bool> _sendFile(String convId, Message pending) => _deliver(pending);
 
-  /// tmpIds of failed sends saved in the outbox table.
-  late final Set<String> _outbox = {for (final m in db.outbox()) m.tmpId};
-
   /// Hands a "Sending…" bubble to the phone. The bubble already carries the
   /// tmpId the phone will echo, so the echo replaces it whenever it arrives
   /// (before or after this call returns). On failure the bubble turns "Not
@@ -522,7 +519,6 @@ class AppState extends ChangeNotifier {
       if (i < 0) return true;
       final failed = Message({...pending.json, 'status': 'failed'});
       t.messages[i] = failed;
-      _outbox.add(failed.tmpId);
       db.saveOutbox(failed);
       _error(e);
       notifyListeners();
@@ -557,7 +553,7 @@ class AppState extends ChangeNotifier {
   Future<void> discardFailed(Message m) async {
     if (!m.isLocal) return deleteMessage(m);
     _threads[m.conversationId]?.messages.removeWhere((x) => x.isLocal && x.tmpId == m.tmpId);
-    if (_outbox.remove(m.tmpId)) db.deleteOutbox(m.tmpId);
+    db.deleteOutbox(m.tmpId);
     notifyListeners();
   }
 
@@ -1164,20 +1160,21 @@ class AppState extends ChangeNotifier {
   /// How many of the newest chats the quick refresh asks for.
   static const recentChats = 25;
 
-  final Map<int, Future<void>> _listing = {};
+  final Map<int, Future<bool>> _listing = {};
 
-  /// Reloads the newest [count] inbox chats from the phone. Callers asking
-  /// for the same list while one is on its way share it (a background start
-  /// asks from both the connect and the catch-up).
-  Future<void> refreshConversations({int count = 150}) =>
+  /// Reloads the newest [count] inbox chats from the phone; false if it
+  /// couldn't (the error is shown). Callers asking for the same list while
+  /// one is on its way share it (a background start asks from both the
+  /// connect and the catch-up).
+  Future<bool> refreshConversations({int count = 150}) =>
       _listing[count] ??= _refreshConversations(count).whenComplete(() {
         _listing.remove(count); // (not returned: whenComplete would wait on it)
       });
 
-  Future<void> _refreshConversations(int count) async {
+  Future<bool> _refreshConversations(int count) async {
     try {
       final res = await core.call('listConversations', {'count': count}) as List?;
-      if (_disposed) return;
+      if (_disposed) return false;
       final convs = [for (final c in res ?? const []) Conversation(c as Map<String, dynamic>)];
       for (final c in convs) {
         _dismissIfRead(c, wasUnread: _convs[c.id]?.unread ?? false);
@@ -1187,8 +1184,10 @@ class AppState extends ChangeNotifier {
       mergeGooglePins(convs);
       _checkLeftInbox(convs);
       notifyListeners();
+      return true;
     } on KcoreException catch (e) {
       _error(e);
+      return false;
     }
   }
 
@@ -1337,26 +1336,31 @@ class AppState extends ChangeNotifier {
     return conn != ConnState.browserInactive;
   }
 
-  Future<void>? _catchingUp;
+  Future<bool>? _catchingUp;
 
   /// After a gap (the session was elsewhere, a wake-up): reload the chat
   /// list and the open chat, and notify for messages that arrived meanwhile.
   /// The server replays some of what was missed, but not reliably.
-  Future<void> catchUp() => _catchingUp ??= _catchUp().whenComplete(() => _catchingUp = null);
+  /// True when everything that arrived was fetched (and notified), so
+  /// Google Messages' own notifications for it may go.
+  Future<bool> catchUp() => _catchingUp ??= _catchUp().whenComplete(() => _catchingUp = null);
 
-  Future<void> _catchUp() async {
-    if (!hasSession || conn != ConnState.connected) return;
+  Future<bool> _catchUp() async {
+    if (!hasSession || conn != ConnState.connected) return false;
     final mark = _notifyMark;
     // What arrived is at the top of the list: the short list is enough to
     // notify from, and comes back sooner. The full one follows.
-    await refreshConversations(count: recentChats);
+    if (!await refreshConversations(count: recentChats)) return false;
     unawaited(refreshConversations());
+    var complete = true;
     final open = selectedId;
     final missed = <Message>[];
     final behind = [
       for (final c in _convs.values)
         if (c.unread && c.lastMessageAt.isAfter(mark) && !c.archived && !c.blocked) c
     ]..sort((a, b) => b.lastMessageAt.compareTo(a.lastMessageAt));
+    // Chats past the first 8 aren't fetched: their notifications stay.
+    if (behind.length > 8) complete = false;
     // All at once: each is its own round trip to the phone.
     await Future.wait([
       for (final c in behind.take(8))
@@ -1369,12 +1373,13 @@ class AppState extends ChangeNotifier {
                   [for (final m in (page['messages'] as List? ?? const [])) Message(m as Map<String, dynamic>)]);
             } on KcoreException catch (e) {
               debugPrint('catch-up fetch failed: $e');
+              complete = false;
             }
           }()
     ]);
     final t = open == null ? null : _threads[open];
     if (t != null) {
-      await _fetchLatest(t);
+      if (!await _fetchLatest(t)) complete = false;
       missed.addAll(t.messages.take(10));
       if (focused) _markRead(t.convId);
     }
@@ -1386,6 +1391,7 @@ class AppState extends ChangeNotifier {
       _maybeNotify(m, old: true);
     }
     notifyListeners();
+    return complete;
   }
 
   // ------------------------------------------------------------------ threads
@@ -1511,15 +1517,10 @@ class AppState extends ChangeNotifier {
       return;
     }
     notifyListeners();
-    if (!await sendText(m.convId, m.text)) {
-      // Failed: keep it for review instead of losing it.
-      final back = db.addScheduled(m.convId, m.text, m.sendAt);
-      _scheduled
-        ..add(back)
-        ..sort((a, b) => a.sendAt.compareTo(b.sendAt));
-      _overdue.add(back.id);
-      notifyListeners();
-    }
+    // A failure leaves a "Not Delivered" bubble in the chat (kept across
+    // restarts, see _deliver): its Try Again is the only retry, so the
+    // message can't go out twice.
+    await sendText(m.convId, m.text);
   }
 
   /// Sends what is due (within the grace period); flags older items overdue.
@@ -1742,12 +1743,14 @@ class AppState extends ChangeNotifier {
     return _searchResults = SearchResults(convs.take(20).toList(), hits);
   }
 
-  Future<void> _fetchLatest(Thread t) async {
+  Future<bool> _fetchLatest(Thread t) async {
     try {
       final page = await core.call('fetchMessages', {'convId': t.convId, 'count': 50}) as Map<String, dynamic>;
       _applyPage(t, page, older: false);
+      return true;
     } on KcoreException catch (e) {
       _error(e);
+      return false;
     }
   }
 
@@ -1925,9 +1928,9 @@ class AppState extends ChangeNotifier {
   }
 
   void _onMessage(Message m) {
+    // Also clears the outbox row of a send we gave up on (timed out) that
+    // went through after all.
     db.upsertMessages([m]);
-    // A send we gave up on (timed out) went through after all.
-    if (m.tmpId.isNotEmpty && _outbox.remove(m.tmpId)) db.deleteOutbox(m.tmpId);
     final t = _threads[m.conversationId];
     if (t != null) {
       if (m.tmpId.isEmpty && m.fromMe) {

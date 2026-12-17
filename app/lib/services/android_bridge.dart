@@ -135,11 +135,26 @@ class AndroidBridge {
     }
     if (state.conn != ConnState.connected) return;
     timing.mark('connected');
+    // Google's notifications posted so far: what this catch-up covers. One
+    // posted during the fetch waits for the next catch-up (its wake-up).
+    final int? mark;
+    try {
+      mark = await _wake.invokeMethod<int>('pendingMark');
+    } catch (e) {
+      debugPrint('wake: pendingMark failed');
+      return; // keep Google's notifications
+    }
     // Fetch what arrived (notifies), then leave a moment for stragglers.
-    await state.catchUp();
+    // Anything not fetched (offline, a failed request) keeps Google's
+    // notification: it is the only sign of that message.
+    final complete = await state.catchUp();
     timing.mark('caught up');
+    if (!complete) {
+      debugPrint('wake: catch-up incomplete, keeping Google\'s notifications');
+      return;
+    }
     await Future<void>.delayed(settle);
-    await _wake.invokeMethod('drained');
+    if (mark != null) await _wake.invokeMethod('drained', {'upTo': mark});
   }
 
   /// Runs a notification action (Reply, Mark as Read) once the connection is

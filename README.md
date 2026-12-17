@@ -216,7 +216,9 @@ swipe-left, whatever the swipe settings. `‹` returns to Messages.
 The message shows as a dimmed bubble ("only while kMessage is running"); click it to Send Now,
 Edit or Delete. The protocol can't schedule, so kMessage sends it itself while running and
 connected. Anything more than 10 minutes overdue (kMessage was closed or offline) is never sent
-silently: a banner asks you to **Send Now** or **Discard**.
+silently: a banner asks you to **Send Now** or **Discard**. A scheduled message that fails to
+send becomes a **Not Delivered** bubble like any other failed send; Try Again there is its only
+retry.
 
 **Chat details**: click the name at the top of a conversation. The page (it slides in on the
 phone layout and replaces the chat on desktop; `‹`, back, a swipe to the right or Esc returns) shows who is in the chat with
@@ -334,8 +336,10 @@ service of its own, so:
    Messages message notification wakes kMessage (`GmListener.kt`): a short foreground service
    ("Checking for new messages") runs while kMessage takes the active slot or reconnects,
    fetches what arrived and notifies. kMessage ends the service as soon as that is done (30 s
-   after the last wake-up at most). Google's notification is dismissed only after the catch-up
-   succeeds, so a failed fetch never hides a message. The listener only looks at the
+   after the last wake-up at most). Google's notifications are dismissed only after the whole
+   catch-up succeeds (the chat list and every unread chat's messages), so a failed fetch never
+   hides a message, and only those posted before the fetch started: one that arrives during it
+   waits for the next catch-up. The listener only looks at the
    notification's package and category, never its content.
 3. Set Google Messages' message notifications to **Silent** (not Off, or the listener can't see
    them), and kMessage's battery use to **Unrestricted**.
