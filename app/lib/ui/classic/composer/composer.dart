@@ -100,15 +100,19 @@ class _ComposerState extends State<_Composer> {
     if (_pressStartedRec) _beginRecording();
   }
 
+  bool _awayFromMic(Offset at) => (at - _micOrigin).distance > _cancelDistance;
+
   void _micPointerMove(PointerMoveEvent e) {
-    if (!_holding || _rec != _Rec.recording) return;
-    final armed = (e.position - _micOrigin).distance > _cancelDistance;
+    // Followed from the start of the press, so a finger that slid away
+    // before the press became a hold is already away when it does.
+    if (!_micDown || !_pressStartedRec) return;
+    final armed = _awayFromMic(e.position);
     if (armed == _cancelArmed) return;
-    armed ? Haptics.arm() : Haptics.tick();
+    if (_holding && _rec == _Rec.recording) armed ? Haptics.arm() : Haptics.tick();
     setState(() => _cancelArmed = armed);
   }
 
-  void _micPointerUp(PointerEvent e) {
+  void _micPointerUp(PointerUpEvent e) {
     if (!_micDown) return;
     final held = _holding;
     _micDown = false;
@@ -116,9 +120,23 @@ class _ComposerState extends State<_Composer> {
     if (!_pressStartedRec) {
       _finishRecording(send: false); // Stop: into the tray
     } else if (held) {
-      _cancelArmed ? _cancelRecording() : _finishRecording(send: true);
+      // Where the finger is lifted decides, not the last move seen.
+      _awayFromMic(e.position) ? _cancelRecording() : _finishRecording(send: true);
     } else {
-      setState(() {}); // a tap: keeps recording, now with Cancel and Stop
+      setState(() => _cancelArmed = false); // a tap: keeps recording, now with Cancel and Stop
+    }
+  }
+
+  /// The system took the gesture (a call, the notification shade): never a
+  /// send. A hold is dropped; a tap recording carries on with Cancel and Stop.
+  void _micPointerCancel(PointerCancelEvent e) {
+    if (!_micDown) return;
+    final held = _holding;
+    _micDown = false;
+    if (_rec == _Rec.recording && held) {
+      _cancelRecording();
+    } else {
+      setState(() => _cancelArmed = false);
     }
   }
 
@@ -509,7 +527,7 @@ class _ComposerState extends State<_Composer> {
                   onPointerDown: _micPointerDown,
                   onPointerMove: _micPointerMove,
                   onPointerUp: _micPointerUp,
-                  onPointerCancel: _micPointerUp,
+                  onPointerCancel: _micPointerCancel,
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 120),
                     width: 32,

@@ -70,7 +70,7 @@ why. Settings → Account → **Connection** shows the current state in one line
 | Video in a message | click / tap ▶ | downloads it and plays full screen (Space play/pause · Esc or swipe down closes). Videos above 25 MB wait for the tap before downloading |
 | Audio in a message | click / tap ▶ | downloads it and plays in the bubble; click or drag along the bar to jump. One clip plays at a time. A format kMessage can't play shows **Open in another app** |
 | Composer, RCS chat, nothing typed or attached | click / tap the microphone | records a voice message: ✕ cancels, ■ stops and puts the clip with the thumbnails (▶ there plays it back), and it goes with Send |
-| Composer, RCS chat, nothing typed or attached | hold the microphone | records while held and **sends when you let go**; slide away from the button (it turns grey) and let go to cancel. A press shorter than half a second counts as a tap, so it never sends by itself |
+| Composer, RCS chat, nothing typed or attached | hold the microphone | records while held and **sends when you let go**; slide away from the button (it turns grey) and let go to cancel; where you let go decides. If the system takes the touch (a call, the notification shade) the recording is dropped. A press shorter than half a second counts as a tap, so it never sends by itself |
 | Link in a message | click / tap | opens in your browser (email addresses open your mail app) |
 | Composer | `+` | attach photos, videos or files (up to 100 MB each): they wait as thumbnails above the text box (scroll sideways, ✕ removes one) and go with Send |
 | Open chat (desktop) | drag files, or a picture from a web page, onto it | "Drop to attach": they join the thumbnails |

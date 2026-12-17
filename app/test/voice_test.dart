@@ -120,6 +120,48 @@ void main() {
     expect(tray(w), isEmpty);
   });
 
+  testWidgets('hold, then the system takes the gesture: cancelled, never sent', (t) async {
+    final w = await open(t);
+    final g = await t.startGesture(t.getCenter(mic));
+    await t.pump(const Duration(seconds: 1));
+    await g.cancel();
+    await soon(t);
+    expect(w.recorder.log, ['start', 'cancel']);
+    expect(w.sent, isEmpty);
+    expect(tray(w), isEmpty);
+    expect(bar, findsNothing);
+  });
+
+  testWidgets('slid away before the hold, released after it without moving: cancelled', (t) async {
+    final w = await open(t);
+    final start = t.getCenter(mic);
+    final g = await t.startGesture(start);
+    await t.pump(const Duration(milliseconds: 200));
+    await g.moveTo(start + const Offset(-120, 0));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('Release to cancel'), findsOneWidget);
+    await g.up();
+    await soon(t);
+    expect(w.recorder.log, ['start', 'cancel']);
+    expect(w.sent, isEmpty);
+    expect(tray(w), isEmpty);
+  });
+
+  testWidgets('a tap recording survives a cancelled Stop press', (t) async {
+    final w = await open(t);
+    await t.tap(mic);
+    await t.pump(const Duration(seconds: 1));
+    final g = await t.startGesture(t.getCenter(mic));
+    await t.pump(const Duration(seconds: 1));
+    await g.cancel();
+    await soon(t);
+    expect(w.recorder.log, ['start']);
+    expect(w.sent, isEmpty);
+    expect(bar, findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('record-cancel')));
+    await soon(t);
+  });
+
   testWidgets('a quick press never sends: it becomes a tap recording', (t) async {
     final w = await open(t);
     final g = await t.startGesture(t.getCenter(mic));
