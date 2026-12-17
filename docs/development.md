@@ -245,8 +245,8 @@ Native pieces (`app/android/app/src/main/kotlin/com/knagpal/kmessage/`):
 | `ShareActivity.kt` | "Share → kMessage" from other apps |
 
 A wake-up goes: listener → `startSync` → the engine's `wake` (reconnect, fetch, decide what to
-notify) → Dart posts those notifications → `drained` (only on success; the listener then
-dismisses Google's notification) → `syncDone` (always; ends the service).
+notify) → Dart posts those notifications → `drained` (only on success, which needs the chat list and
+every chat with something new fetched; the listener then dismisses Google's notification) → `syncDone` (always; ends the service).
 
 Lines starting `kmessage-timing:` in logcat (tag `flutter`) give startup times on any build.
 `kcore.log` is cut back to its last 2 MB when it passes 10 MB.

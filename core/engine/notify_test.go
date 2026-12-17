@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -259,6 +260,44 @@ func TestAWakeAnnouncesWhatWasMissedAndSaysWhenItIsDone(t *testing.T) {
 		ok(t, err)
 		eq(t, "a second wake", r.announced(), "")
 	})
+}
+
+// A chat with something new that can't be fetched hasn't been seen, so the
+// wake isn't caught up: Google's notification for it must stay. The next
+// wake that can fetch it announces it.
+func TestAWakeThatCannotFetchAChatKeepsTheNotification(t *testing.T) {
+	for _, failing := range []int{1, 2} {
+		t.Run(fmt.Sprint(failing, " of 2 chats failing"), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := ready(t, false, with(chat("a", 5), chat("b", 6)))
+				r.phone.Silent = true
+				r.phone.Receive(incoming("a1", "a", "first", time.Now().Add(-3*time.Second)))
+				r.phone.Receive(incoming("b1", "b", "other chat", time.Now().Add(-2*time.Second)))
+				r.phone.Silent = false
+				time.Sleep(2 * time.Minute)
+				errs := make([]error, failing)
+				for i := range errs {
+					errs[i] = errors.New("phone not responding")
+				}
+				r.phone.FailNext("FetchMessages", errs...)
+				// Fresh: no reconnect, so this wake's catch-up is the only one.
+				res, err := r.e.wake(bg, api.WakeParams{Fresh: true})
+				ok(t, err)
+				if res.CaughtUp {
+					t.Fatalf("caught up with %d chats unfetched: %+v", failing, res)
+				}
+				synctest.Wait()
+				r.drain()
+				res, err = r.e.wake(bg, api.WakeParams{Fresh: true})
+				ok(t, err)
+				if !res.CaughtUp {
+					t.Fatalf("second wake: %+v", res)
+				}
+				synctest.Wait()
+				eq(t, "announced by the second wake", r.announced(), "a1 b1")
+			})
+		})
+	}
 }
 
 func TestWakesDuringACatchUpRunOneMore(t *testing.T) {

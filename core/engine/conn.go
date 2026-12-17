@@ -137,7 +137,10 @@ func (e *Engine) onConnected(was api.ConnState) {
 	e.pump() // messages that waited for the connection
 	e.resumeAvatars()
 	e.goSafely(func() {
-		if err := e.catchUp(e.ctx); err != nil {
+		if err := e.catchUp(e.ctx); errors.As(err, new(partialCatchUp)) {
+			// The list was read: what follows may go ahead.
+			e.log.Warn().Err(err).Msg("catching up after connecting was incomplete")
+		} else if err != nil {
 			e.log.Warn().Err(err).Msg("catching up after connecting failed")
 			return
 		}
@@ -317,6 +320,9 @@ func (e *Engine) wake(ctx context.Context, p api.WakeParams) (api.WakeResult, er
 		err = e.catchUp(ctx)
 	}
 	if err != nil {
+		// Including a chat that couldn't be fetched: its message hasn't been
+		// shown here, so the system's notification for it stays.
+		e.log.Warn().Err(err).Msg("wake: not caught up")
 		return fail, nil
 	}
 	// Everything this wake-up found has been announced once the gathered

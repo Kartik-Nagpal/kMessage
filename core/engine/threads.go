@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"kmessage/core/api"
@@ -659,6 +660,7 @@ func (e *Engine) catchUp(ctx context.Context) error {
 		}
 		// All at once: each is its own round trip to the phone.
 		done := make(chan struct{}, len(behind)+1)
+		var failed atomic.Int32
 		n := 0
 		for _, id := range behind {
 			if id == open || n == behindChats {
@@ -668,6 +670,7 @@ func (e *Engine) catchUp(ctx context.Context) error {
 			e.goSafely(func() {
 				defer func() { done <- struct{}{} }()
 				if err := e.fetchLatest(id, behindCount, false); err != nil {
+					failed.Add(1)
 					e.log.Warn().Err(err).Str("chat", id).Msg("catch-up fetch failed")
 				}
 			})
@@ -678,6 +681,9 @@ func (e *Engine) catchUp(ctx context.Context) error {
 				defer func() { done <- struct{}{} }()
 				if err := e.fetchLatest(open, latestCount, true); err == nil {
 					e.markReadIfShown(open)
+				} else {
+					failed.Add(1)
+					e.log.Warn().Err(err).Str("chat", open).Msg("catch-up fetch failed")
 				}
 			})
 		}
@@ -688,8 +694,19 @@ func (e *Engine) catchUp(ctx context.Context) error {
 				return e.ctx.Err()
 			}
 		}
+		if f := failed.Load(); f > 0 {
+			return partialCatchUp{failed: int(f)}
+		}
 		return nil
 	})
+}
+
+// partialCatchUp: the chat list was read, but some chats with something new
+// couldn't be fetched, so what they hold hasn't been seen or announced.
+type partialCatchUp struct{ failed int }
+
+func (p partialCatchUp) Error() string {
+	return fmt.Sprintf("catching up: %d chats couldn't be fetched", p.failed)
 }
 
 // onThrottle: the phone said it is holding pushes back (or has stopped).
