@@ -204,3 +204,34 @@ func TestTrimLog(t *testing.T) {
 		t.Fatalf("kept %d bytes: %q", len(got), got)
 	}
 }
+
+// A session file cut short (or otherwise not a session) is a sign-out, so the
+// app offers to pair again instead of waiting on a session that can't load.
+func TestDamagedSessionMeansSigningInAgain(t *testing.T) {
+	for name, keys := range map[string]KeySource{
+		"plain file":     nil,
+		"encrypted file": &fakeKeys{},
+	} {
+		dir := t.TempDir()
+		s := NewSessionStore(dir)
+		s.Keys = keys
+		if err := s.Save(sessionWith("x")); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(s.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(s.Path, data[:len(data)/2], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Load(); !errors.Is(err, ErrSessionDamaged) {
+			t.Fatalf("%s: load: %v", name, err)
+		}
+		c := New(dir, testLog())
+		c.Store.Keys = keys
+		if err := c.Connect(t.Context()); err == nil || c.State() != StateReauthRequired {
+			t.Fatalf("%s: connect: err=%v state=%s", name, err, c.State())
+		}
+	}
+}

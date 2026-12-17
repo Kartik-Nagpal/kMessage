@@ -106,6 +106,9 @@ var (
 	// ErrSessionKey: the file doesn't decrypt with the key on offer (the key
 	// was replaced or the file damaged). Only pairing again helps.
 	ErrSessionKey = errors.New("the saved session can't be decrypted")
+	// ErrSessionDamaged: the file is there but isn't a session (cut short or
+	// overwritten). Only pairing again helps.
+	ErrSessionDamaged = errors.New("the saved session is damaged")
 )
 
 // sealed is the on-disk form of an encrypted session.
@@ -171,7 +174,7 @@ func (s *SessionStore) Load() (*libgm.AuthData, error) {
 	}
 	ad := libgm.NewAuthData()
 	if err := json.Unmarshal(data, ad); err != nil {
-		return nil, fmt.Errorf("corrupt session file %s: %w", s.Path, err)
+		return nil, fmt.Errorf("%w (%s): %v", ErrSessionDamaged, s.Path, err)
 	}
 	return ad, nil
 }

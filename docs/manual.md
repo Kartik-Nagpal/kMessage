@@ -279,6 +279,8 @@ shows which applies.
   alone. Unlock the keyring and restart.
 - **Key gone** (keyring wiped, app data restored to another phone): the session can't be read,
   and kMessage asks you to sign in again.
+- **File damaged** (cut short, or not a session at all): the same, kMessage asks you to sign in
+  again.
 
 **Coming from 0.2.** The first start of 0.3 moves everything from the old `cache.db` into
 `kmessage.db` (a progress screen shows; 3 to 5 seconds for 150,000 messages), checks the counts,
