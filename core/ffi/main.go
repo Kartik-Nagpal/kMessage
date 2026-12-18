@@ -145,6 +145,7 @@ type params struct {
 	Path      string          `json:"path"`
 	Caption   string          `json:"caption"`
 	ReplyToID string          `json:"replyToId"`
+	TmpID     string          `json:"tmpId"`
 	Emoji     string          `json:"emoji"`
 	Remove    bool            `json:"remove"`
 	Typing    bool            `json:"typing"`
@@ -283,13 +284,13 @@ func dispatch(method string, raw json.RawMessage) (any, error) {
 	case "sendText":
 		ctx, cancel := callCtx(60 * time.Second)
 		defer cancel()
-		tmp, err := core.SendText(ctx, p.ConvID, p.Text, kcore.SendOptions{ReplyToID: p.ReplyToID})
+		tmp, err := core.SendText(ctx, p.ConvID, p.Text, kcore.SendOptions{ReplyToID: p.ReplyToID, TmpID: p.TmpID})
 		return map[string]string{"tmpId": tmp}, err
 
 	case "sendFile":
 		ctx, cancel := callCtx(5 * time.Minute)
 		defer cancel()
-		tmp, err := core.SendFile(ctx, p.ConvID, p.Path, p.Caption, kcore.SendOptions{ReplyToID: p.ReplyToID})
+		tmp, err := core.SendFile(ctx, p.ConvID, p.Path, p.Caption, kcore.SendOptions{ReplyToID: p.ReplyToID, TmpID: p.TmpID})
 		return map[string]string{"tmpId": tmp}, err
 
 	case "react":

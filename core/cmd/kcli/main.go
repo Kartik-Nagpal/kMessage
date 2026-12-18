@@ -80,6 +80,7 @@ func main() {
 	defer cancel()
 
 	core := kcore.New(*dataDir, log)
+	core.AutoReclaim = true // nothing else decides for a CLI; see Core.AutoReclaim
 	cmd, args := flag.Arg(0), flag.Args()[1:]
 	switch cmd {
 	case "pair":

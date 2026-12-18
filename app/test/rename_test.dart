@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kmessage/core_bridge/kcore.dart';
 import 'package:kmessage/data/db.dart';
@@ -73,9 +74,10 @@ void main() {
     return s;
   }
 
-  testWidgets('clicking the header of an RCS group offers Rename Group', (t) async {
+  testWidgets('right-clicking the header of an RCS group offers Rename Group', (t) async {
     final s = await pumpConv(t, 'g');
-    await t.tap(find.byKey(const ValueKey('conv-header')));
+    // Right-click: the quick menu (a plain click opens the details page).
+    await t.tap(find.byKey(const ValueKey('conv-header')), buttons: kSecondaryButton);
     await t.pumpAndSettle();
     await t.tap(find.text('Rename Group…'));
     await t.pumpAndSettle();
@@ -89,7 +91,7 @@ void main() {
 
   testWidgets('1:1 chats have no Rename option', (t) async {
     await pumpConv(t, 'one');
-    await t.tap(find.byKey(const ValueKey('conv-header')));
+    await t.tap(find.byKey(const ValueKey('conv-header')), buttons: kSecondaryButton);
     await t.pumpAndSettle();
     expect(find.text('Rename Group…'), findsNothing);
     expect(find.text('Block…'), findsOneWidget);

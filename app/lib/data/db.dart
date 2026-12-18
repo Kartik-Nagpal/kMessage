@@ -77,8 +77,35 @@ class LocalDb {
         PRAGMA user_version = 3;
       ''');
     }
+    if (version < 4) {
+      // Messages that failed to send, kept until Try Again or Delete (the
+      // phone never saw them, so they exist nowhere else).
+      db.execute('''
+        CREATE TABLE outbox (
+          tmp_id  TEXT PRIMARY KEY,
+          conv_id TEXT NOT NULL,
+          json    TEXT NOT NULL
+        );
+        PRAGMA user_version = 4;
+      ''');
+    }
     return LocalDb._(db);
   }
+
+  // --------------------------------------------------------------- outbox
+
+  void saveOutbox(Message m) => _db.execute(
+      'INSERT OR REPLACE INTO outbox(tmp_id, conv_id, json) VALUES (?, ?, ?)',
+      [m.tmpId, m.conversationId, jsonEncode(m.json)]);
+
+  void deleteOutbox(String tmpId) => _db.execute('DELETE FROM outbox WHERE tmp_id = ?', [tmpId]);
+
+  /// Failed sends, for one chat or (null) all of them. Rows the phone has
+  /// since shown as sent (left by older versions) are skipped.
+  List<Message> outbox([String? convId]) => _msgs(
+      'SELECT json FROM outbox o WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.conv_id = o.conv_id AND m.tmp_id = o.tmp_id)'
+      '${convId == null ? '' : ' AND conv_id = ?'}',
+      [?convId]);
 
   // ------------------------------------------------------------ scheduled
 
@@ -147,10 +174,14 @@ class LocalDb {
     final ftsDel = _db.prepare('DELETE FROM messages_fts WHERE rowid = ?');
     final ftsIns = _db.prepare('INSERT INTO messages_fts(rowid, text) VALUES (?, ?)');
     final prev = _db.prepare('SELECT json FROM messages WHERE id = ?');
+    // A failed send the phone has since shown as sent (it went through
+    // after the request timed out): its Try Again copy goes, whichever
+    // path brought the message (live echo, history page, backfill).
+    final sent = _db.prepare('DELETE FROM outbox WHERE tmp_id = ?');
     _db.execute('BEGIN');
     try {
       for (var m in msgs) {
-        if (m.isPending) continue; // optimistic bubbles are memory-only
+        if (m.isLocal) continue; // bubbles the phone hasn't echoed aren't messages yet
         if (m.media.any((x) => !x.hasFull)) {
           final row = prev.select([m.id]);
           if (row.isNotEmpty) {
@@ -161,6 +192,7 @@ class LocalDb {
             [m.id, m.conversationId, m.timestamp.microsecondsSinceEpoch, m.tmpId, jsonEncode(m.json)]).first.columnAt(0);
         ftsDel.execute([rowid]);
         if (_indexable(m)) ftsIns.execute([rowid, m.text]);
+        if (m.tmpId.isNotEmpty) sent.execute([m.tmpId]);
       }
       _db.execute('COMMIT');
       messageWrites++;
@@ -172,8 +204,27 @@ class LocalDb {
       ftsDel.close();
       ftsIns.close();
       prev.close();
+      sent.close();
     }
   }
+
+  /// Cached messages in a chat that carry attachments, newest first (the
+  /// chat details page). The LIKE narrows the scan before JSON is parsed.
+  List<Message> mediaMessages(String convId, {int limit = 500, int offset = 0}) => _msgs(
+      'SELECT json FROM messages WHERE conv_id = ? AND json LIKE \'%"media":[{%\' '
+      "AND coalesce(json_extract(json, '\$.status'), '') NOT IN ('tombstone', 'deleted') "
+      'ORDER BY ts DESC LIMIT ? OFFSET ?',
+      [convId, limit, offset]);
+
+  /// Cached messages in a chat whose text may hold a link or an email
+  /// address (a dot or an @ between non-spaces), newest first. The caller
+  /// runs the real link finder over them.
+  List<Message> maybeLinkMessages(String convId, {int limit = 20000}) => _msgs(
+      "SELECT json FROM messages WHERE conv_id = ? AND (json_extract(json, '\$.text') GLOB '*[^ ].[^ ]*' "
+      "OR json_extract(json, '\$.text') GLOB '*[^ ]@[^ ]*') "
+      "AND coalesce(json_extract(json, '\$.status'), '') NOT IN ('tombstone', 'deleted') "
+      'ORDER BY ts DESC LIMIT ?',
+      [convId, limit]);
 
   /// Every cached message in a chat at or newer than [ts] (µs), newest first.
   List<Message> messagesSince(String convId, int ts) => _msgs(

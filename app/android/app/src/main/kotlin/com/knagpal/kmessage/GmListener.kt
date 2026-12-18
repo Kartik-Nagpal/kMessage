@@ -14,6 +14,9 @@ import java.io.File
  * Google's push, so each of its message notifications wakes kMessage to
  * reconnect and fetch. Its notification is dismissed only after kMessage has
  * caught up (Dart calls "drained"), so a failed fetch never loses a message.
+ * Each pending notification gets a number when posted; Dart takes the current
+ * number ("pendingMark") before it fetches and dismisses only up to it, so one
+ * posted during the fetch waits for the next catch-up.
  * Nothing in the notification is read beyond its package and category.
  */
 class GmListener : NotificationListenerService() {
@@ -39,22 +42,46 @@ class GmListener : NotificationListenerService() {
         // Diagnostics only: category and flags, never content.
         Log.d(TAG, "google messages notification: category=${n.category} summary=$summary")
         if (n.category != Notification.CATEGORY_MESSAGE && !summary) return
-        if (Prefs.hideGoogle(this)) synchronized(pending) { pending.add(sbn.key) }
+        if (Prefs.hideGoogle(this)) synchronized(pending) { pending[sbn.key] = ++seq }
         if (!summary) {
             Log.d(TAG, "waking kMessage")
             SyncService.start(this)
         }
     }
 
+    /**
+     * Google Messages took its own notification down: the chat was read on
+     * the phone. Let kMessage refresh, so its notification for that chat
+     * goes too. (Not when we dismissed it, or the user swiped it away.)
+     */
+    override fun onNotificationRemoved(sbn: StatusBarNotification, rankingMap: RankingMap?, reason: Int) {
+        if (sbn.packageName != GM || sbn.isOngoing) return
+        synchronized(pending) { pending.remove(sbn.key) }
+        if (reason != REASON_APP_CANCEL && reason != REASON_APP_CANCEL_ALL) return
+        if (sbn.notification.category != Notification.CATEGORY_MESSAGE || !paired()) return
+        Log.d(TAG, "google messages cleared a notification: refreshing")
+        runCatching { Engines.wake(this) }
+    }
+
     companion object {
         const val GM = "com.google.android.apps.messaging"
         private const val TAG = "kmessage-listener"
         @Volatile private var instance: GmListener? = null
-        private val pending = mutableSetOf<String>()
+        /** Notification key → its number, from [seq]. */
+        private val pending = mutableMapOf<String, Long>()
+        private var seq = 0L
 
-        fun dismissPending() {
+        /** The newest pending notification's number, taken before a catch-up fetches. */
+        fun pendingMark(): Long = synchronized(pending) { seq }
+
+        /** Dismisses the notifications posted up to [upTo]: those the catch-up covered. */
+        fun dismissPending(upTo: Long) {
             val l = instance ?: return
-            val keys = synchronized(pending) { pending.toList().also { pending.clear() } }
+            val keys = synchronized(pending) {
+                val done = pending.filterValues { it <= upTo }.keys.toList()
+                done.forEach { pending.remove(it) }
+                done
+            }
             for (k in keys) runCatching { l.cancelNotification(k) }
         }
 

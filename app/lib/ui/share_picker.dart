@@ -1,0 +1,100 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
+
+import '../data/models.dart';
+import 'app_scope.dart';
+import 'theme.dart';
+
+/// "Send to…": pick the chat that content shared from another app goes to.
+/// The files land in that chat's attachment tray (and text in its message
+/// box), so nothing is sent until you press Send there.
+class SharePicker extends StatefulWidget {
+  const SharePicker({super.key});
+
+  @override
+  State<SharePicker> createState() => _SharePickerState();
+}
+
+class _SharePickerState extends State<SharePicker> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppScope.of(context);
+    final share = s.pendingShare;
+    final q = _query.trim().toLowerCase();
+    final chats = [
+      for (final c in [...s.pinnedConversations, ...s.conversations])
+        if (!c.readOnly &&
+            (q.isEmpty ||
+                c.name.toLowerCase().contains(q) ||
+                c.participants.any((p) => p.name.toLowerCase().contains(q) || p.number.contains(q))))
+          c
+    ];
+    final n = share?.paths.length ?? 0;
+    final what = n == 0 ? 'Text' : (n == 1 ? '1 attachment' : '$n attachments');
+    return CupertinoPageScaffold(
+      backgroundColor: KColors.background.resolveFrom(context),
+      navigationBar: CupertinoNavigationBar(
+        middle: const Text('Send to…'),
+        leading: CupertinoButton(
+          padding: EdgeInsets.zero,
+          onPressed: () {
+            s.setPendingShare(null);
+            Navigator.of(context).pop();
+          },
+          child: const Text('Cancel'),
+        ),
+      ),
+      child: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: CupertinoSearchTextField(
+                key: const ValueKey('share-search'),
+                onChanged: (v) => setState(() => _query = v),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('$what · nothing is sent until you press Send', style: KText.secondary(context, size: 12)),
+              ),
+            ),
+            Expanded(
+              child: ListView.builder(
+                itemCount: chats.length,
+                itemBuilder: (context, i) => _row(context, chats[i]),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _row(BuildContext context, Conversation c) {
+    return GestureDetector(
+      key: ValueKey('share-to-${c.id}'),
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        final s = AppScope.read(context);
+        Navigator.of(context).pop();
+        s.shareTo(c.id);
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        child: Row(
+          children: [
+            Avatar(name: c.name, isGroup: c.isGroup, size: 40, photoKey: c.photoKey, color: c.avatarColor),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: KText.body(context)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

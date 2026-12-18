@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 
 import '../data/models.dart';
+import '../services/clipboard_content.dart';
 import '../state/app_state.dart';
 import 'app_scope.dart';
 import 'chat_list.dart' show conversationMenu;
@@ -134,6 +136,50 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
     final byId = {for (final m in msgs) m.id: m};
     _maybeJump(s, msgs, typing);
 
+    final body = _thread(context, s, conv, msgs, typing, accent, statusIdx, byId);
+    // Desktop: files, or a picture dragged from a web page, dropped anywhere
+    // on the chat join the attachment tray.
+    if (Platform.isAndroid || conv.readOnly) return body;
+    return DropTarget(
+      onDragEntered: (_) => setState(() => _dropping = true),
+      onDragExited: (_) => setState(() => _dropping = false),
+      onDragDone: (d) {
+        setState(() => _dropping = false);
+        dropAttachments(s, widget.convId, [for (final f in d.files) f.path]);
+      },
+      child: Stack(
+        children: [
+          body,
+          if (_dropping)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Container(
+                  key: const ValueKey('drop-overlay'),
+                  margin: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.12),
+                    border: Border.all(color: accent, width: 2),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  alignment: Alignment.center,
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(CupertinoIcons.paperclip, size: 34, color: accent),
+                    const SizedBox(height: 8),
+                    Text('Drop to attach', style: KText.body(context).copyWith(fontWeight: FontWeight.w600)),
+                  ]),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  bool _dropping = false;
+
+  Widget _thread(BuildContext context, AppState s, Conversation conv, List<Message> msgs, bool typing, Color accent,
+      int statusIdx, Map<String, Message> byId) {
+    final thread = s.thread(widget.convId);
     return Column(
       children: [
         _Header(conv: conv, onBack: widget.onBack),
@@ -208,7 +254,7 @@ class _ConversationViewState extends State<ConversationView> with SingleTickerPr
                           onRevealEnd: _threadDragEnd,
                         ),
                       ),
-                    if (i == statusIdx) _StatusLabel(m),
+                    if (i == statusIdx || (m.fromMe && m.status == 'failed')) _StatusLabel(m),
                   ],
                   ),
                 );
@@ -270,13 +316,21 @@ class _Header extends StatelessWidget {
   Widget build(BuildContext context) {
     // Same background as the thread below (a different shade read as a
     // discoloured band); the hairline separator under it marks the edge.
-    // Clicking the name opens the chat menu (rename, block, …), like iMessage's "Name ›".
+    // Clicking the name opens the chat's details page (people, settings,
+    // photos, files, links), like iMessage's "Name ›"; right-click or
+    // long-press gives the quick menu.
     void menu(Offset at) => showContextMenu(context, position: at, items: conversationMenu(context, conv));
     final header = GestureDetector(
         key: const ValueKey('conv-header'),
         behavior: HitTestBehavior.opaque,
-        onTapUp: (d) => menu(d.globalPosition),
+        onTap: () {
+          // Off the message box first, so the keyboard doesn't stay up
+          // over the details page.
+          FocusManager.instance.primaryFocus?.unfocus();
+          AppScope.read(context).openDetails(conv.id);
+        },
         onSecondaryTapUp: (d) => menu(d.globalPosition),
+        onLongPressStart: (d) => menu(d.globalPosition),
         child: Column(
           children: [
             Avatar(name: conv.name, isGroup: conv.isGroup, size: 46, photoKey: conv.photoKey, color: conv.avatarColor),
@@ -391,6 +445,9 @@ class _MessageBubbleState extends State<_MessageBubble> with SingleTickerProvide
     );
   }
 
+  /// A message that didn't go out: send it again or drop it.
+  void _openFailedMenu(Offset pos) => showFailedMenu(context, m, pos);
+
   /// Open / Copy for the links in a message (named by domain when there are several).
   static List<MenuItem> _linkItems(List<FoundLink> links) {
     if (links.isEmpty) return const [];
@@ -420,7 +477,9 @@ class _MessageBubbleState extends State<_MessageBubble> with SingleTickerProvide
   @override
   Widget build(BuildContext context) {
     final me = m.fromMe;
-    final canInteract = !m.isPending && !m.isDeleted;
+    final failed = m.fromMe && m.status == 'failed';
+    // Nothing to react or reply to until the phone has the message.
+    final canInteract = !m.isLocal && !m.isPending && !m.isDeleted && !failed;
     final canReply = AppScope.of(context).canReply(m); // RCS only
     final bubble = _BubbleBody(
       message: m,
@@ -449,9 +508,14 @@ class _MessageBubbleState extends State<_MessageBubble> with SingleTickerProvide
       onEnter: (_) => setState(() => _hover = true),
       onExit: (_) => setState(() => _hover = false),
       child: GestureDetector(
+        onTapUp: failed ? (d) => _openFailedMenu(d.globalPosition) : null,
         onDoubleTap: canInteract ? _openTapbacks : null,
-        onSecondaryTapUp: canInteract ? (d) => _openMenu(d.globalPosition) : null,
-        onLongPressStart: canInteract ? (d) => _openMenu(d.globalPosition) : null,
+        onSecondaryTapUp: failed
+            ? (d) => _openFailedMenu(d.globalPosition)
+            : (canInteract ? (d) => _openMenu(d.globalPosition) : null),
+        onLongPressStart: failed
+            ? (d) => _openFailedMenu(d.globalPosition)
+            : (canInteract ? (d) => _openMenu(d.globalPosition) : null),
         onHorizontalDragStart: (_) {
           _decided = false;
           _replyCtrl?.stop();
@@ -771,7 +835,7 @@ class _MediaImage extends StatelessWidget {
                       child: placeholder,
                     )
                   : GestureDetector(
-                      onTap: () => _openViewer(context, path),
+                      onTap: () => openImageViewer(context, path),
                       child: Image.file(File(path), fit: BoxFit.cover, cacheWidth: 520),
                     ),
             ),
@@ -781,19 +845,21 @@ class _MediaImage extends StatelessWidget {
     );
   }
 
-  void _openViewer(BuildContext context, String path) {
-    Navigator.of(context).push(PageRouteBuilder<void>(
-      opaque: false,
-      barrierDismissible: true,
-      pageBuilder: (ctx, _, _) => GestureDetector(
-        onTap: () => Navigator.pop(ctx),
-        child: Container(
-          color: const Color(0xEE000000),
-          child: InteractiveViewer(child: Center(child: Image.file(File(path)))),
-        ),
+}
+
+/// A picture full screen (pinch or scroll to zoom, tap to close).
+void openImageViewer(BuildContext context, String path) {
+  Navigator.of(context).push(PageRouteBuilder<void>(
+    opaque: false,
+    barrierDismissible: true,
+    pageBuilder: (ctx, _, _) => GestureDetector(
+      onTap: () => Navigator.pop(ctx),
+      child: Container(
+        color: const Color(0xEE000000),
+        child: InteractiveViewer(child: Center(child: Image.file(File(path)))),
       ),
-    ));
-  }
+    ),
+  ));
 }
 
 /// A video in a bubble: its thumbnail with a play button. Tapping downloads
@@ -914,14 +980,51 @@ class _StatusLabel extends StatelessWidget {
       _ => null,
     };
     if (label == null) return const SizedBox.shrink();
-    return Padding(
+    final failed = m.status == 'failed';
+    final text = Padding(
       padding: const EdgeInsets.only(right: 4, bottom: 4),
-      child: Text(label,
+      child: Text(failed ? '$label · Try Again' : label,
+          key: failed ? ValueKey('failed-${m.id}') : null,
           textAlign: TextAlign.right,
-          style: KText.secondary(context, size: 11).copyWith(
-              color: m.status == 'failed' ? const Color(0xFFFF453A) : null, fontWeight: FontWeight.w500)),
+          style: KText.secondary(context, size: 11)
+              .copyWith(color: failed ? const Color(0xFFFF453A) : null, fontWeight: FontWeight.w500)),
+    );
+    if (!failed) return text;
+    return Align(
+      alignment: Alignment.centerRight,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapUp: (d) => showFailedMenu(context, m, d.globalPosition),
+        child: text,
+      ),
     );
   }
+}
+
+/// Things dropped on a chat: file paths, or the URL of a picture dragged
+/// out of a web page (fetched, then attached).
+void dropAttachments(AppState s, String convId, List<String> dropped) {
+  final files = <String>[];
+  for (final d in dropped) {
+    final uri = Uri.tryParse(d);
+    if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+      s.addAttachmentUrl(convId, uri);
+    } else if (d.isNotEmpty) {
+      files.add(d);
+    }
+  }
+  if (files.isNotEmpty) s.addAttachmentFiles(convId, files);
+}
+
+/// Try Again / Copy / Delete for a message that wasn't delivered.
+void showFailedMenu(BuildContext context, Message m, Offset pos) {
+  final s = AppScope.read(context);
+  showContextMenu(context, position: pos, items: [
+    MenuItem('Try Again', CupertinoIcons.arrow_clockwise, () => s.resend(m)),
+    if (m.text.isNotEmpty)
+      MenuItem('Copy', CupertinoIcons.doc_on_doc, () => Clipboard.setData(ClipboardData(text: m.text))),
+    MenuItem('Delete', CupertinoIcons.trash, () => s.discardFailed(m), destructive: true),
+  ]);
 }
 
 class _TypingBubble extends StatefulWidget {
@@ -1049,6 +1152,34 @@ class _ComposerState extends State<_Composer> {
     _stopTyping();
   }
 
+  /// Paste: copied files or a copied picture join the attachment tray;
+  /// anything else pastes as text. Files come first (a file manager also
+  /// puts their paths on the clipboard as text), then text (apps that copy
+  /// text often add a picture of it), then a picture.
+  Future<void> _paste() async {
+    final s = AppScope.read(context);
+    final files = [
+      for (final f in await ClipboardContent.files())
+        if (File(f).existsSync()) f
+    ];
+    if (files.isNotEmpty) {
+      s.addAttachmentFiles(widget.convId, files);
+      return;
+    }
+    final text = await ClipboardContent.text();
+    if (text.isNotEmpty) {
+      final v = _ctrl.value;
+      final sel = v.selection.isValid ? v.selection : TextSelection.collapsed(offset: v.text.length);
+      _ctrl.value = TextEditingValue(
+        text: sel.textBefore(v.text) + text + sel.textAfter(v.text),
+        selection: TextSelection.collapsed(offset: sel.start + text.length),
+      );
+      return;
+    }
+    final image = await ClipboardContent.image();
+    if (image != null && image.isNotEmpty) await s.addAttachmentBytes(widget.convId, image);
+  }
+
   Future<void> _attach() async {
     final s = AppScope.read(context);
     // Picked files wait in the tray above the text box until Send.
@@ -1059,7 +1190,7 @@ class _ComposerState extends State<_Composer> {
       ],
     );
     if (files.isEmpty) return;
-    s.addAttachments(widget.convId, files.map((f) => f.path));
+    s.addAttachmentFiles(widget.convId, files.map((f) => f.path));
     _focus.requestFocus();
   }
 
@@ -1144,6 +1275,13 @@ class _ComposerState extends State<_Composer> {
                       _send();
                       return KeyEventResult.handled;
                     }
+                    if (event.logicalKey == LogicalKeyboardKey.keyV &&
+                        (kb.isControlPressed || kb.isMetaPressed) &&
+                        !kb.isAltPressed &&
+                        !widget.readOnly) {
+                      _paste();
+                      return KeyEventResult.handled;
+                    }
                     if (event.logicalKey == LogicalKeyboardKey.escape && reply != null) {
                       s.setReplyTo(widget.convId, null);
                       return KeyEventResult.handled;
@@ -1156,6 +1294,35 @@ class _ComposerState extends State<_Composer> {
                     textCapitalization: composerCapitalization(s.settings.autoCapitalize),
                     inputFormatters: composerFormatters(s.settings.autoCapitalize, _capitalizer),
                     enabled: !widget.readOnly,
+                    // Pictures, GIFs and stickers from the Android keyboard.
+                    contentInsertionConfiguration: ContentInsertionConfiguration(
+                      allowedMimeTypes: const ['image/png', 'image/gif', 'image/jpeg', 'image/webp'],
+                      onContentInserted: (c) {
+                        final data = c.data;
+                        if (data == null || data.isEmpty) return;
+                        final last = Uri.tryParse(c.uri)?.pathSegments.lastOrNull ?? '';
+                        s.addAttachmentBytes(widget.convId, data,
+                            mime: c.mimeType, name: last.contains('.') ? last : '');
+                      },
+                    ),
+                    // The toolbar's Paste also takes pictures. Android only
+                    // offers Paste when the clipboard has text, so add it.
+                    contextMenuBuilder: (context, editable) {
+                      final items = editable.contextMenuButtonItems.toList();
+                      void paste() {
+                        editable.hideToolbar();
+                        _paste();
+                      }
+
+                      final i = items.indexWhere((b) => b.type == ContextMenuButtonType.paste);
+                      if (i >= 0) {
+                        items[i] = items[i].copyWith(onPressed: paste);
+                      } else if (Platform.isAndroid && !widget.readOnly) {
+                        items.insert(0, ContextMenuButtonItem(type: ContextMenuButtonType.paste, onPressed: paste));
+                      }
+                      return CupertinoAdaptiveTextSelectionToolbar.buttonItems(
+                          anchors: editable.contextMenuAnchors, buttonItems: items);
+                    },
                     minLines: 1,
                     maxLines: 6,
                     placeholder: widget.readOnly

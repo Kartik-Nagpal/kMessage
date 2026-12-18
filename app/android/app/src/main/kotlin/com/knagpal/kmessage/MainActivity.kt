@@ -3,6 +3,11 @@ package com.knagpal.kmessage
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputContentInfo
+import io.flutter.embedding.android.FlutterView
+import java.io.File
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -22,6 +27,45 @@ class MainActivity : FlutterActivity() {
             intent.action = Intent.ACTION_MAIN // handled: not again on a recreate
         }
         super.onCreate(savedInstanceState)
+        takeKeyboardImages()
+    }
+
+    // Keyboard pictures bypass Flutter's slow path (see ImeContentPlugin).
+    // The view makes a new text input plugin each time it attaches to the
+    // engine, so swap it then, and now if it already has.
+    private fun takeKeyboardImages() {
+        val view = findViewById<FlutterView>(FLUTTER_VIEW_ID) ?: return
+        fun install() = flutterEngine?.let { ImeContentPlugin.install(view, it, ::onKeyboardContent) }
+        view.addFlutterEngineAttachmentListener(object : FlutterView.FlutterEngineAttachmentListener {
+            override fun onFlutterEngineAttachedToFlutterView(engine: FlutterEngine) {
+                install()
+            }
+
+            override fun onFlutterEngineDetachedFromFlutterView() {}
+        })
+        if (view.isAttachedToFlutterEngine) install()
+    }
+
+    /** Answers the keyboard at once; the copy runs in the background and Dart gets the file. */
+    private fun onKeyboardContent(info: InputContentInfo, flags: Int): Boolean {
+        val channel = Engines.androidChannel ?: return false
+        val mime = info.description.takeIf { it.mimeTypeCount > 0 }?.getMimeType(0) ?: return false
+        if (flags and InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION != 0) {
+            try {
+                info.requestPermission()
+            } catch (e: Exception) {
+                return false
+            }
+        }
+        Thread {
+            val dir = File(cacheDir, "keyboard/${System.nanoTime()}").apply { mkdirs() }
+            val path = copyUri(this, info.contentUri, dir)
+            runCatching { info.releasePermission() }
+            if (path == null) Log.w("kmessage-ime", "couldn't read the keyboard's $mime")
+            // A null path tells Dart to say so.
+            runOnUiThread { channel.invokeMethod("contentInserted", mapOf("path" to path, "mime" to mime)) }
+        }.start()
+        return true
     }
 
     override fun provideFlutterEngine(context: Context): FlutterEngine = Engines.get(context)

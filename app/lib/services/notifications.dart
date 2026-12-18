@@ -147,32 +147,60 @@ class Notifier {
     }
   }
 
-  static int _idFor(String convId) => convId.hashCode & 0x7fffffff;
+  /// A stable id per chat (String.hashCode may differ between runs, and a
+  /// notification outlives the run that posted it).
+  @visibleForTesting
+  static int idFor(String convId) {
+    var h = 0x811c9dc5; // FNV-1a
+    for (final c in utf8.encode(convId)) {
+      h = ((h ^ c) * 0x01000193) & 0xffffffff;
+    }
+    return h & 0x7fffffff;
+  }
+
+  /// Unread messages shown per chat, oldest first.
+  final Map<String, List<ChatNotice>> _stacks = {};
+  static const _maxStack = 8;
+
+  /// Adds [n] to its chat's messages, in message-time order. Returns the
+  /// chat's messages, or null if this one is already there.
+  @visibleForTesting
+  List<ChatNotice>? stack(ChatNotice n) {
+    final list = _stacks.putIfAbsent(n.convId, () => []);
+    if (n.messageId.isNotEmpty && list.any((x) => x.messageId == n.messageId)) return null;
+    list
+      ..add(n)
+      ..sort((a, b) => a.at.compareTo(b.at));
+    if (list.length > _maxStack) list.removeRange(0, list.length - _maxStack);
+    return list;
+  }
 
   /// Removes a chat's notification (it was opened or read).
   Future<void> dismiss(String convId) async {
+    _stacks.remove(convId);
     if (!_ready) return;
     try {
-      await _plugin.cancel(id: _idFor(convId));
+      await _plugin.cancel(id: idFor(convId));
     } catch (e) {
       debugPrint('notification cancel failed: $e');
     }
   }
 
-  Future<void> show({
-    required String convId,
-    required String title,
-    required String body,
-    required bool sound,
-  }) async {
-    if (!_ready) return;
+  /// One notification per chat. On Android it lists the chat's unread
+  /// messages in the order they were sent, whatever order they reached us
+  /// in, and carries the newest message's time. A message older than one
+  /// already shown (it arrived late) is added without alerting again.
+  Future<void> show(ChatNotice n) async {
+    final list = stack(n);
+    if (list == null || !_ready) return;
+    final newest = list.last;
+    final late = !identical(newest, n);
     try {
       await _plugin.show(
-        // One notification per conversation; newer messages replace older.
-        id: _idFor(convId),
-        title: title,
-        body: body,
-        payload: convId,
+        id: idFor(n.convId),
+        title: newest.title,
+        body: newest.body,
+        payload: n.convId,
         notificationDetails: NotificationDetails(
           android: AndroidNotificationDetails(
             'messages',
@@ -180,19 +208,55 @@ class Notifier {
             importance: Importance.high,
             priority: Priority.high,
             category: AndroidNotificationCategory.message,
-            playSound: sound,
+            playSound: n.sound,
+            silent: late,
+            when: newest.at.millisecondsSinceEpoch,
+            styleInformation: MessagingStyleInformation(
+              const Person(name: 'You'),
+              conversationTitle: n.isGroup ? n.chatName : null,
+              groupConversation: n.isGroup,
+              messages: [
+                for (final m in list)
+                  Message(m.body, m.at, Person(name: m.sender.isNotEmpty ? m.sender : m.chatName)),
+              ],
+            ),
             actions: const [
               AndroidNotificationAction(_replyAction, 'Reply',
                   inputs: [AndroidNotificationActionInput(label: 'Message')], semanticAction: SemanticAction.reply),
               AndroidNotificationAction(_readAction, 'Mark as Read', semanticAction: SemanticAction.markAsRead),
             ],
           ),
-          linux: LinuxNotificationDetails(suppressSound: !sound, category: LinuxNotificationCategory.imReceived),
-          windows: WindowsNotificationDetails(audio: sound ? null : WindowsNotificationAudio.silent()),
+          linux: LinuxNotificationDetails(suppressSound: !n.sound, category: LinuxNotificationCategory.imReceived),
+          windows: WindowsNotificationDetails(audio: n.sound ? null : WindowsNotificationAudio.silent()),
         ),
       );
     } catch (e) {
       debugPrint('notification failed: $e');
     }
   }
+}
+
+/// One received message, as a notification shows it.
+class ChatNotice {
+  const ChatNotice({
+    required this.convId,
+    required this.chatName,
+    required this.body,
+    required this.at,
+    this.messageId = '',
+    this.sender = '',
+    this.isGroup = false,
+    this.sound = true,
+  });
+  final String convId, chatName, body, messageId;
+
+  /// Who sent it (shown per message in a group).
+  final String sender;
+  final bool isGroup, sound;
+
+  /// When the message was sent (orders messages, and chats in the shade).
+  final DateTime at;
+
+  /// The heading where only one line is shown (desktop).
+  String get title => isGroup && sender.isNotEmpty ? '$sender · $chatName' : chatName;
 }

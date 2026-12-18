@@ -1,7 +1,10 @@
 package kcore
 
 import (
+	"context"
 	"testing"
+
+	"github.com/rs/zerolog"
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
@@ -149,5 +152,30 @@ func TestCleanPhoneNumber(t *testing.T) {
 		if _, err := CleanPhoneNumber(bad); err == nil {
 			t.Errorf("CleanPhoneNumber(%q) should fail", bad)
 		}
+	}
+}
+
+func TestBuildSendTmpID(t *testing.T) {
+	c := New(t.TempDir(), zerolog.Nop())
+	c.convs["c"] = &Conversation{ID: "c", OutgoingID: "me"}
+
+	// The app's tmpId is used as is, in every field the phone may echo.
+	req, err := c.buildSend(context.Background(), "c", SendOptions{TmpID: "11111111-2222-4333-8444-555555555555"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []string{req.TmpID, req.MessagePayload.TmpID, req.MessagePayload.TmpID2} {
+		if got != "11111111-2222-4333-8444-555555555555" {
+			t.Fatalf("tmpId = %q", got)
+		}
+	}
+
+	// Without one (kcli), a fresh one is generated.
+	req, err = c.buildSend(context.Background(), "c", SendOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.TmpID == "" || req.TmpID != req.MessagePayload.TmpID {
+		t.Fatalf("generated tmpId = %q / %q", req.TmpID, req.MessagePayload.TmpID)
 	}
 }

@@ -5,6 +5,8 @@
 #
 #   ./release.sh             build, verify, tag and publish
 #   ./release.sh --dry-run   build and verify only; print what would be published
+#   ./release.sh --prerelease   publish as a pre-release (alpha/beta): "Latest" stays
+#                               on the last full release. Use a version like 0.2.0-alpha.1+5
 #
 # Before each release, bump `version:` in app/pubspec.yaml: the name (0.1.0)
 # becomes the tag, and the build number after `+` must go up every release,
@@ -16,10 +18,12 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app="$root/app"
 
 dry=0
+pre=()
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry=1 ;;
-    -h | --help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --prerelease) pre=(--prerelease) ;;
+    -h | --help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $arg (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -124,4 +128,4 @@ if ((dry)); then
 fi
 
 say "Publishing $tag"
-gh release create "$tag" "$out" "$tarball" --target "$head" --title "kMessage $name" --notes-file "$notes"
+gh release create "$tag" "$out" "$tarball" --target "$head" --title "kMessage $name" --notes-file "$notes" "${pre[@]}"
