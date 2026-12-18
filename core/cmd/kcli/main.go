@@ -80,7 +80,8 @@ func main() {
 	defer cancel()
 
 	core := kcore.New(*dataDir, log)
-	core.AutoReclaim = true // nothing else decides for a CLI; see Core.AutoReclaim
+	core.Store.Keys = kcore.OSKeySource(*dataDir) // as the app does: see SessionStore
+	core.AutoReclaim = true                       // nothing else decides for a CLI; see Core.AutoReclaim
 	cmd, args := flag.Arg(0), flag.Args()[1:]
 	switch cmd {
 	case "pair":
@@ -182,6 +183,9 @@ func cmdPair(ctx context.Context, core *kcore.Core, args []string) error {
 		return err
 	}
 	fmt.Println("Paired. Session saved to", core.Store.Path)
+	if core.Store.Storage() == "file" {
+		fmt.Fprintln(os.Stderr, "Note: no system keyring was found, so the session (your Google sign-in) is a plain file only your user can read.")
+	}
 	fmt.Println("Waiting for session to become active…")
 	wctx, wcancel := context.WithTimeout(ctx, 45*time.Second)
 	defer wcancel()

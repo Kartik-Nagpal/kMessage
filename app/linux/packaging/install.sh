@@ -49,6 +49,16 @@ EOF
   exit 1
 fi
 
+# Optional: recording voice messages shells out to these. Everything else
+# works without them, so this only warns.
+no_tools="$(for t in parecord pactl ffmpeg; do command -v "$t" >/dev/null || echo "$t"; done | xargs)"
+if [[ -n $no_tools ]]; then
+  cat >&2 <<EOF
+Note: recording voice messages needs $no_tools (playing them doesn't).
+  Ubuntu/Debian:  sudo apt install pulseaudio-utils ffmpeg
+EOF
+fi
+
 # Copy beside the old install, then swap, so a failed copy leaves it intact.
 mkdir -p "$(dirname "$dest")"
 rm -rf "$dest.new"

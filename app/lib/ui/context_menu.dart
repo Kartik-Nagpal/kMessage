@@ -34,10 +34,14 @@ Future<void> showContextMenu(
       final rowH = 36.0 * MediaQuery.textScalerOf(ctx).scale(1);
       const width = 240.0;
       final headerH = header != null ? 56.0 : 0.0;
-      final maxItemsH = screen.height - 16 - headerH - 12;
+      // The room left by the status bar and the on-screen keyboard: the menu
+      // moves up to stay clear of the keyboard, and scrolls if still too tall.
+      final minTop = MediaQuery.paddingOf(ctx).top + 8;
+      final maxBottom = screen.height - MediaQuery.viewInsetsOf(ctx).bottom - 8;
+      final maxItemsH = (maxBottom - minTop - headerH - 12).clamp(rowH, double.infinity);
       final height = (items.length * rowH).clamp(0.0, maxItemsH) + 12 + headerH;
       final left = position.dx.clamp(8.0, screen.width - width - 8);
-      final top = position.dy.clamp(8.0, screen.height - height - 8);
+      final top = position.dy.clamp(minTop, (maxBottom - height).clamp(minTop, double.infinity));
       return Stack(
         children: [
           Positioned.fill(

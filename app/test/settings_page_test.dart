@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:cupertino_ui/cupertino_ui.dart';
@@ -80,6 +81,48 @@ void main() {
     expect(state.settings.startOnLogin, isTrue);
     expect(AppState(Kcore.instance, db, hasSession: false, dataDir: dir.path).settings.startOnLogin, isTrue);
   });
+
+  testWidgets('the phone\'s RCS settings are shown, and typing indicators follow them', (t) async {
+    final calls = <(String, Map<String, dynamic>)>[];
+    final core = _RecordingCore(calls);
+    state = AppState(core, db, hasSession: true, dataDir: dir.path);
+    await pump(t);
+    expect(find.text('RCS CHATS'), findsNothing, reason: 'nothing to show until the phone reports them');
+
+    // The phone reports: read receipts on, typing indicators off.
+    core.ctrl.add({
+      'kind': 'settings',
+      'settings': {'hasRcs': true, 'rcsEnabled': true, 'sendReadReceipts': true, 'showTypingIndicators': false},
+    });
+    await t.pumpAndSettle();
+    expect(find.text('RCS CHATS'), findsOneWidget);
+    expect(find.text('On'), findsOneWidget);
+    expect(find.text('Off'), findsOneWidget);
+    expect(find.text('Off in Google Messages on your phone'), findsOneWidget);
+    final sw = t.widget<CupertinoSwitch>(find.byKey(const ValueKey('typing-switch')));
+    expect((sw.value, sw.onChanged), (false, null));
+    state.setTyping('c', true);
+    expect(calls.where((c) => c.$1 == 'setTyping'), isEmpty, reason: 'the phone has typing indicators off');
+
+    // Remembered for the next start, before the phone has reported again.
+    final next = AppState(core, db, hasSession: true, dataDir: dir.path);
+    expect((next.phoneReadReceipts, next.phoneTypingIndicators), (true, false));
+
+    // Turned back on in Google Messages: kMessage's own switch applies again.
+    core.ctrl.add({
+      'kind': 'settings',
+      'settings': {'hasRcs': true, 'sendReadReceipts': true, 'showTypingIndicators': true},
+    });
+    await t.pumpAndSettle();
+    expect(t.widget<CupertinoSwitch>(find.byKey(const ValueKey('typing-switch'))).onChanged, isNotNull);
+    state.setTyping('c', true);
+    expect(calls.where((c) => c.$1 == 'setTyping'), hasLength(1));
+
+    // A settings message without the RCS part changes nothing.
+    core.ctrl.add({'kind': 'settings', 'settings': {'hasRcs': false}});
+    await t.pumpAndSettle();
+    expect(state.phoneTypingIndicators, isTrue);
+  });
 }
 
 /// Index of the switch in the row titled [title].
@@ -87,4 +130,17 @@ int _switchIndex(WidgetTester t, String title) {
   final row = find.ancestor(of: find.text(title), matching: find.byType(CupertinoListTile));
   final target = find.descendant(of: row, matching: find.byType(CupertinoSwitch)).evaluate().single;
   return find.byType(CupertinoSwitch).evaluate().toList().indexOf(target);
+}
+
+class _RecordingCore extends Kcore {
+  _RecordingCore(this.calls) : super.forTesting();
+  final List<(String, Map<String, dynamic>)> calls;
+  final ctrl = StreamController<Map<String, dynamic>>.broadcast(sync: true);
+  @override
+  Stream<Map<String, dynamic>> get events => ctrl.stream;
+  @override
+  Future<dynamic> call(String method, [Map<String, dynamic> params = const {}]) async {
+    calls.add((method, params));
+    return null;
+  }
 }

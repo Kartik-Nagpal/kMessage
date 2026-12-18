@@ -7,7 +7,6 @@ cookies*.json
 session*.json
 *.log
 *.out
-/core/bin/*
 # Flutter
 /app/build/
 /app/.dart_tool/

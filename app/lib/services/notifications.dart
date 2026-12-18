@@ -175,6 +175,43 @@ class Notifier {
     return list;
   }
 
+  /// What a click on the "signed out" notification hands to [init]'s onOpen
+  /// in place of a conversation id.
+  static const signedOutPayload = '!signed-out';
+  static const _signedOutId = 0x7ffffff0;
+
+  /// Google ended this device's session: say so once, since nothing else
+  /// would (kMessage may be in the tray, or closed on the phone).
+  Future<void> showSignedOut() async {
+    if (!_ready) return;
+    try {
+      await _plugin.show(
+        id: _signedOutId,
+        title: 'kMessage was signed out',
+        body: 'Google signed this device out. ${Platform.isAndroid ? 'Tap' : 'Click'} to sign in again; '
+            'your chats are kept.',
+        payload: signedOutPayload,
+        notificationDetails: const NotificationDetails(
+          android: AndroidNotificationDetails('account', 'Account',
+              importance: Importance.high, priority: Priority.high, category: AndroidNotificationCategory.error),
+          linux: LinuxNotificationDetails(urgency: LinuxNotificationUrgency.critical),
+          windows: WindowsNotificationDetails(),
+        ),
+      );
+    } catch (e) {
+      debugPrint('notification failed: $e');
+    }
+  }
+
+  Future<void> dismissSignedOut() async {
+    if (!_ready) return;
+    try {
+      await _plugin.cancel(id: _signedOutId);
+    } catch (e) {
+      debugPrint('notification cancel failed: $e');
+    }
+  }
+
   /// Removes a chat's notification (it was opened or read).
   Future<void> dismiss(String convId) async {
     _stacks.remove(convId);

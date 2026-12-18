@@ -2,11 +2,15 @@ package kcore
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net/http"
 	"testing"
 
 	"github.com/rs/zerolog"
 
 	"go.mau.fi/mautrix-gmessages/pkg/libgm"
+	"go.mau.fi/mautrix-gmessages/pkg/libgm/events"
 	"go.mau.fi/mautrix-gmessages/pkg/libgm/gmproto"
 )
 
@@ -177,5 +181,93 @@ func TestBuildSendTmpID(t *testing.T) {
 	}
 	if req.TmpID == "" || req.TmpID != req.MessagePayload.TmpID {
 		t.Fatalf("generated tmpId = %q / %q", req.TmpID, req.MessagePayload.TmpID)
+	}
+}
+
+func TestFileMIME(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\n")
+	for _, c := range []struct{ path, given, want string }{
+		// The app's type wins: a downloaded voice clip must not go out as video.
+		{"clip.mp4", "audio/mp4", "audio/mp4"},
+		{"clip.amr", "Audio/AMR ", "audio/amr"},
+		// No usable type given: by extension, then by content.
+		{"photo.png", "", "image/png"},
+		{"photo.png", "application/octet-stream", "image/png"},
+		{"noext", "", "image/png"},
+	} {
+		if got := fileMIME(c.path, png, c.given); got != c.want {
+			t.Errorf("fileMIME(%q, given %q) = %q, want %q", c.path, c.given, got, c.want)
+		}
+	}
+}
+
+func TestMediaMIME(t *testing.T) {
+	for _, c := range []struct {
+		sent   string
+		format gmproto.MediaFormats
+		want   string
+	}{
+		{"audio/mp4", gmproto.MediaFormats_AUDIO_MP4, "audio/mp4"},
+		{"Audio/AMR", 0, "audio/amr"},
+		// Nothing usable from the sender: the phone's format decides.
+		{"", gmproto.MediaFormats_AUDIO_OGG, "audio/ogg"},
+		{"application/octet-stream", gmproto.MediaFormats_AUDIO_AMR, "audio/amr"},
+		{"", gmproto.MediaFormats_AUDIO_UNSPECIFIED, "audio/x-unknown"},
+		{"", gmproto.MediaFormats_IMAGE_JPEG, "image/jpeg"},
+		{"", 0, ""},
+	} {
+		got := mediaMIME(&gmproto.MediaContent{MimeType: c.sent, Format: c.format})
+		if got != c.want {
+			t.Errorf("mediaMIME(%q, %v) = %q, want %q", c.sent, c.format, got, c.want)
+		}
+	}
+}
+
+func TestConvertSettings(t *testing.T) {
+	s := convertSettings(&gmproto.Settings{RCSSettings: &gmproto.RCSSettings{
+		IsEnabled: true, SendReadReceipts: true, ShowTypingIndicators: false,
+	}})
+	if !s.HasRCS || !s.RCSEnabled || !s.SendReadReceipts || s.ShowTypingIndicators {
+		t.Fatalf("rcs settings: %+v", s)
+	}
+	// A settings message without the RCS part says nothing about them.
+	if s := convertSettings(&gmproto.Settings{}); s.HasRCS {
+		t.Fatalf("no RCS part: %+v", s)
+	}
+}
+
+func TestIsReauthError(t *testing.T) {
+	status := func(code int) error {
+		return events.HTTPError{Action: "polling", Resp: &http.Response{StatusCode: code}}
+	}
+	for _, c := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"unpaired", events.ErrRequestedEntityNotFound, true},
+		{"signed out", events.ErrInvalidCredentials, true},
+		{"signed out, wrapped", fmt.Errorf("refresh: %w", events.ErrInvalidCredentials), true},
+		{"no cookies", libgm.ErrNoCookies, true},
+		{"401", status(401), true},
+		{"403", status(403), true},
+		// Worth retrying: the session itself is fine.
+		{"500", status(500), false},
+		{"network", errors.New("dial tcp: i/o timeout"), false},
+	} {
+		if got := isReauthError(c.err); got != c.want {
+			t.Errorf("%s: isReauthError = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestArchiveRequest(t *testing.T) {
+	// As messages.google.com sends it: action 4 archives, 3 unarchives, and
+	// there is no conversation data (a status there is ignored by the phone).
+	for archived, action := range map[bool]int32{true: 4, false: 3} {
+		req := archiveRequest("42", archived)
+		if int32(req.GetAction()) != action || req.GetConversationID() != "42" || req.GetData() != nil {
+			t.Errorf("archived=%v: %v", archived, req)
+		}
 	}
 }

@@ -2,7 +2,7 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 
 import 'motion.dart';
 
-/// One button revealed behind a swiped row (iMessage style: icon over label,
+/// One button revealed behind a swiped row (icon over label,
 /// solid color).
 class SwipeAction {
   const SwipeAction({required this.label, required this.icon, required this.color, required this.onTap});
@@ -12,7 +12,7 @@ class SwipeAction {
   final VoidCallback onTap;
 }
 
-/// iMessage-style swipeable row.
+/// Swipeable row.
 ///
 /// * Swipe left reveals [trailing] actions; a full swipe fires the first one.
 /// * Swipe right reveals [leading] actions; a full swipe fires the first one.
@@ -144,7 +144,7 @@ class _SwipeActionsState extends State<SwipeActions> with TickerProviderStateMix
     final revealed = leading ? _offset.clamp(0.0, _width) : (-_offset).clamp(0.0, _width);
     final n = actions.length;
     // Once armed, the primary button springs out to take the whole revealed
-    // area, as in iMessage; the others shrink away.
+    // area; the others shrink away.
     final fill = n == 1 ? 0.0 : _fill.value.clamp(0.0, 1.0);
     final primary = revealed / n + (revealed - revealed / n) * fill;
     final other = n == 1 ? 0.0 : (revealed - primary) / (n - 1);

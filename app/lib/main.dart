@@ -13,6 +13,7 @@ import 'services/android_bridge.dart';
 import 'services/desktop_shell.dart';
 import 'services/notifications.dart';
 import 'services/single_instance.dart';
+import 'services/timing.dart';
 import 'state/app_state.dart';
 import 'state/settings.dart';
 import 'ui/app_scope.dart';
@@ -27,6 +28,7 @@ import 'ui/share_picker.dart';
 import 'ui/theme.dart';
 
 Future<void> main(List<String> args) async {
+  timingMark('main');
   WidgetsFlutterBinding.ensureInitialized();
   try {
     MediaKit.ensureInitialized(); // video playback
@@ -37,6 +39,10 @@ Future<void> main(List<String> args) async {
   // Android has no XDG/AppData folder: use the app's private storage.
   final dir = Platform.isAndroid ? p.join((await getApplicationSupportDirectory()).path, 'kmessage') : '';
   final init = await core.init(dataDir: dir, logLevel: 'debug');
+  timingMark('core ready');
+  // The session file's key comes from the Android Keystore (on desktop the
+  // core asks the system keyring itself).
+  if (Platform.isAndroid) await AndroidBridge.handOverSessionKey(core);
   final dataDir = init['dataDir'] as String;
   // One copy per data folder (desktop only; Android runs one app process).
   if (!Platform.isAndroid && !SingleInstance.acquire(dataDir)) {
@@ -45,15 +51,19 @@ Future<void> main(List<String> args) async {
     exit(0);
   }
   final db = LocalDb.open(dataDir);
+  timingMark('cache open');
   final state = AppState(core, db,
       hasSession: init['hasSession'] as bool? ?? false, dataDir: init['dataDir'] as String);
+  timingMark('state loaded');
   await Notifier.instance.init(
     onOpen: (convId) => _openChat(state, convId),
     // Android: reconnect first if needed (the tap may come long after the message).
     onReply: (convId, text) => _afterWake(() => state.replyFromNotification(convId, text)),
     onMarkRead: (convId) => _afterWake(() => state.markRead(convId)),
   );
+  timingMark('notifications ready');
   runApp(AppScope(state: state, child: const KMessageApp()));
+  WidgetsBinding.instance.addPostFrameCallback((_) => timingMark('first frame'));
   DesktopShell.init(state, startHidden: args.contains(hiddenArg));
   if (!Platform.isAndroid) SingleInstance.listenForShow(dataDir, () => DesktopShell.instance?.show());
   state.conditions.start();
@@ -76,6 +86,8 @@ final _navigator = GlobalKey<NavigatorState>();
 void _openChat(AppState state, String convId) {
   DesktopShell.instance?.show();
   _navigator.currentState?.popUntil((r) => r.isFirst);
+  // "kMessage was signed out": the window now shows the sign-in screen.
+  if (convId == Notifier.signedOutPayload) return;
   state.select(convId);
 }
 

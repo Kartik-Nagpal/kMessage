@@ -6,7 +6,7 @@ import 'app_scope.dart';
 import 'text_tools.dart';
 import 'theme.dart';
 
-/// iMessage-style New Message pane: a "To:" field with recipient tokens and
+/// New Message pane: a "To:" field with recipient tokens and
 /// contact suggestions, an optional group name, and a message box. Sending
 /// creates (or reopens) the conversation on the phone.
 class ComposeView extends StatefulWidget {

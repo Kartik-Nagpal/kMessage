@@ -4,7 +4,16 @@ import '../data/models.dart';
 import 'app_scope.dart';
 import 'theme.dart';
 
-/// "Send to…": pick the chat that content shared from another app goes to.
+/// Forward: fetches [m]'s files, then offers the chat picker.
+Future<void> forwardMessage(BuildContext context, Message m) async {
+  final s = AppScope.read(context);
+  final nav = Navigator.of(context);
+  if (!await s.prepareForward(m)) return;
+  nav.push(CupertinoPageRoute<void>(builder: (_) => const SharePicker()));
+}
+
+/// "Send to…" / "Forward to…": pick the chat that a forwarded message, or
+/// content shared from another app, goes to.
 /// The files land in that chat's attachment tray (and text in its message
 /// box), so nothing is sent until you press Send there.
 class SharePicker extends StatefulWidget {
@@ -23,7 +32,8 @@ class _SharePickerState extends State<SharePicker> {
     final share = s.pendingShare;
     final q = _query.trim().toLowerCase();
     final chats = [
-      for (final c in [...s.pinnedConversations, ...s.conversations])
+      // Archived chats are found by searching; they aren't listed otherwise.
+      for (final c in [...s.pinnedConversations, ...s.conversations, if (q.isNotEmpty) ...s.archivedConversations])
         if (!c.readOnly &&
             (q.isEmpty ||
                 c.name.toLowerCase().contains(q) ||
@@ -35,7 +45,7 @@ class _SharePickerState extends State<SharePicker> {
     return CupertinoPageScaffold(
       backgroundColor: KColors.background.resolveFrom(context),
       navigationBar: CupertinoNavigationBar(
-        middle: const Text('Send to…'),
+        middle: Text(share?.title ?? 'Send to…'),
         leading: CupertinoButton(
           padding: EdgeInsets.zero,
           onPressed: () {

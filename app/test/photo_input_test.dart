@@ -106,10 +106,14 @@ void main() {
     s.dispose();
   });
 
-  test('drafts from an earlier run are cleared at startup, except a failed send\'s file', () async {
+  test('leftover draft files are cleared at startup, except a draft\'s or a failed send\'s', () async {
     final s = make();
+    // Sent (so in no draft) before the earlier run ended.
     final gone = await s.addAttachmentBytes('c', _png);
+    unawaited(s.sendDraft('c', ''));
     final kept = await s.addAttachmentBytes('c', _png, name: 'keep.png');
+    unawaited(s.sendDraft('c', ''));
+    final draft = await s.addAttachmentBytes('d', _png, name: 'draft.png');
     db.saveOutbox(Message({
       ...Message.pending(tmpId: 't1', convId: 'c', text: '', media: [Media.local('t1', kept!)]).json,
       'status': 'failed',
@@ -118,6 +122,8 @@ void main() {
     final s2 = make();
     expect(File(gone!).existsSync(), isFalse);
     expect(File(kept).existsSync(), isTrue);
+    expect(File(draft!).existsSync(), isTrue);
+    expect(s2.attachments('d'), [draft]);
     s2.dispose();
   });
 
