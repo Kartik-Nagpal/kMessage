@@ -480,6 +480,14 @@ Add `-loglevel debug` before the command to see libgm internals, or `-json` for 
 
 ## Known issues (postponed)
 
+- **Linux: Wayland + NVIDIA runs under XWayland** (issue #2). With the NVIDIA proprietary driver,
+  Flutter's Wayland renderer deadlocks right after the first frame (main thread waits on the
+  raster thread's lock while the raster thread waits in NVIDIA's `eglSwapBuffers`), so the window
+  hangs while opening. When `WAYLAND_DISPLAY` and `DISPLAY` are set and
+  `/proc/driver/nvidia/version` exists, the launcher sets `GDK_BACKEND=x11` before GTK starts.
+  An explicit `GDK_BACKEND` wins; `KMESSAGE_WAYLAND=1` forces Wayland. Remove this once Flutter
+  stops holding the frame lock across the buffer swap.
+
 - **Pinning in kMessage doesn't pin in Google Messages** (postponed feature). libgm has no pin
   action, so pins/unpins made here stay on this device, and later Google syncs don't undo them.
   Google → kMessage pin sync works. To build it, capture the request messages.google.com sends
